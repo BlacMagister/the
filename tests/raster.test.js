@@ -1,3 +1,4 @@
+import { centerZ, cell, coastSize } from '../src/region.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
@@ -16,9 +17,11 @@ for (const p of islands) {
 kernel.bake()
 
 test('WASM distinguishes the starting channel from a karst island and makes wave normals', () => {
-  const coast = new Uint8Array(buffer, kernel.address(1), 1024 * 1024 * 4)
-  const distance = (x, z) => coast[4 * ((768 + z / 2) * 1024 + 512 + x / 2)]
+  const coast = new Uint8Array(buffer, kernel.address(1), coastSize * coastSize * 4)
+  const distance = (x, z) => coast[4 * ((coastSize/2 + Math.round((z-centerZ)/cell)) * coastSize + coastSize/2 + Math.round(x/cell))]
   assert.equal(distance(-166, 140), 0)
+  assert.equal(distance(-1165, 113), 0)
+  assert.equal(distance(-1803, -481), 0)
   assert.ok(distance(0, 294) > 200)
   const waves = new Uint8Array(buffer, kernel.address(2), 256 * 256 * 4)
   const normals = new Set()
@@ -39,7 +42,7 @@ test('Lite renders animated terrain and water with transparent sky and a fixed b
   assert.notDeepEqual(output.subarray(w * 300), first.subarray(w * 300))
   draw(1.2, 0)
   assert.notDeepEqual(output.subarray(0, w * 154), first.subarray(0, w * 154))
-  for (const z of [510, -1536, -1660]) {
+  for (const z of [510, -1536, -1660, 1793, -2813]) {
     kernel.draw(608, 300, 1022, 2, z, 0, 1, 240, 100, 0)
   }
   assert.equal(kernel.memory.buffer, buffer)

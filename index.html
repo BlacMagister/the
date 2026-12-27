@@ -59,9 +59,13 @@
     <div id="hud" hidden>
       <div class="telemetry glass">
         <span id="timer"><svg><use href="#clock"/></svg><b id="time">00:00.00</b></span>
-        <span id="progress"><svg><use href="#hoop"/></svg><b id="count">0 / 22</b></span>
+        <span id="progress"><svg><use href="#hoop"/></svg><b id="count">0 / 44</b></span>
         <span id="distance" hidden><svg><use href="#free"/></svg><b id="km">0,0 km</b></span>
       </div>
+      <button id="radar" hidden aria-label="Buka peta dan jeda">
+        <canvas width="220" height="220" id="mini-map"></canvas>
+        <span id="place"></span>
+      </button>
       <div id="aim" hidden><svg><use href="#pointer"/></svg></div>
       <div class="gauges">
         <div><b id="speed">0</b><small>km/j</small></div>
@@ -90,11 +94,12 @@
         <button class="round" id="dismiss" aria-label="Tutup" hidden><svg><use href="#close"/></svg></button>
         <svg class="badge" viewBox="0 0 172 40"><use href="#wings"/></svg>
         <h2 id="heading">Cara bermain</h2>
+        <canvas id="map" hidden width="768" height="768" aria-label="Peta Kepulauan Aruna, utara di atas"></canvas>
         <div id="guide">
           <p><svg><use href="#joystick"/></svg><span>Pesawat maju otomatis. Geser jempol kiri untuk berbelok, naik, atau turun. Lepas untuk terbang mendatar.</span></p>
           <p><svg><use href="#bolt"/></svg><span>Tahan <strong>Boost</strong> untuk mempercepat. Lepas atau lewati cincin untuk mengisi energi.</span></p>
-          <p><svg><use href="#hoop"/></svg><span>Di <strong>Kejar Waktu</strong>, lewati 22 cincin emas berurutan. Kalau menabrak atau meleset, kamu kembali ke cincin terakhir dan kena penalti 3 detik.</span></p>
-          <p><svg><use href="#free"/></svg><span>Di <strong>Terbang Bebas</strong>, jelajahi kepulauan tanpa batas waktu.</span></p>
+          <p><svg><use href="#hoop"/></svg><span>Di <strong>Kejar Waktu</strong>, lewati 44 cincin emas berurutan. Kalau menabrak atau meleset, kamu kembali ke cincin terakhir dan kena penalti 3 detik.</span></p>
+          <p><svg><use href="#free"/></svg><span>Di <strong>Terbang Bebas</strong>, jelajahi kepulauan tanpa batas waktu. Ketuk peta kecil untuk melihat semua pulau.</span></p>
         </div>
         <div id="results" hidden><div id="record"></div><b id="result-time"></b><p id="summary"></p></div>
         <div class="decisions">

@@ -1,3 +1,4 @@
+import { chart } from './chart.js'
 import { Vector3 } from 'three/src/math/Vector3.js'
 import { lightweight } from './lite.js'
 import { prepareAtlas } from './native.js'
@@ -7,6 +8,7 @@ import { controls } from './controls.js'
 import { Sound } from './sound.js'
 
 const id = name => document.getElementById(name)
+const navigation = chart(id('mini-map'),id('map'),id('place'))
 const scene = id('scene')
 const simple = id('simple')
 const flash = id('flash')
@@ -21,8 +23,9 @@ let lastFrame = 0, messageUntil = 0, lastCount = 0, world
 let steered = false, needsDraw = true
 let lite, hd, request, statusTimer, preparing=false
 const mode = new URLSearchParams(location.search).get('mode')
+let saveOffline=()=>{}
 const atlasReady = prepareAtlas().catch(()=>null)
-let best = +read('best') || 0
+let best = +read('best44') || 0
 sound.muted = read('muted') === '1'
 
 function read(key) {
@@ -86,6 +89,14 @@ function screen(value) {
   show('timer',!flight.free)
   show('progress',!flight.free)
   show('distance',flight.free)
+  const largeMap=paused && flight.free
+  show('radar',flight.free && playing)
+  show('map',largeMap)
+  id('map').parentNode.classList.toggle('with-map',largeMap)
+  if(largeMap) {
+    label('heading','Peta Aruna')
+    navigation.draw(flight,true)
+  }
   if (modal) id('overlay').scrollTop = 0
   if (!playing) input.clear()
   needsDraw = true
@@ -109,7 +120,7 @@ function finish() {
   const record = !best || flight.time<best
   if (record) {
     best = flight.time
-    save('best', best)
+    save('best44', best)
   }
   label('record',record ? 'Rekor baru!' : 'Terbaik  '+formatTime(best))
   label('result-time',formatTime(flight.time))
@@ -137,7 +148,7 @@ id('race').onclick = ()=>start(false)
 id('fly').onclick = ()=>start(true)
 id('learn').onclick = ()=>screen('help')
 id('dismiss').onclick = id('back').onclick = ()=>screen('home')
-id('hold').onclick = pause
+id('hold').onclick = id('radar').onclick = pause
 id('again').onclick = ()=>start(flight.free)
 id('resume').onclick = resume
 id('volume').onclick = ()=>{
@@ -184,7 +195,10 @@ function event(result) {
   }
 }
 function updateHUD() {
-  if (flight.free) label('km',(flight.distance/1000).toFixed(1).replace('.',',')+' km')
+  if (flight.free) {
+    label('km',(flight.distance/1000).toFixed(1).replace('.',',')+' km')
+    navigation.draw(flight)
+  }
   else {
     label('time',formatTime(flight.time))
     label('count',flight.count+' / '+gates.length)
@@ -298,7 +312,7 @@ async function prepare3D(manual=false) {
   const signal=request.signal
   preparing=true
   display()
-  const deadline=setTimeout(()=>{if(!signal.aborted) useLite()},11000)
+  const deadline=setTimeout(()=>{if(!signal.aborted) useLite()},18000)
   try {
     const atlas=await atlasReady
     if(signal.aborted) return
@@ -309,12 +323,13 @@ async function prepare3D(manual=false) {
     const next=await createWorld(scene,atlas,signal,{terrain,gates})
     if(signal.aborted) return
     // Never surprise the player with a camera change in the middle of a run.
-    if(state==='home' || state==='help'){
-      next.render(time,flight,true)
+    if(state==='home' || state==='help' || state==='ready'){
+      next.render(time,flight,state!=='ready',state==='ready'?countIn:0)
       if (signal.aborted) return
       world=next
     }
     hd=next
+    saveOffline()
     preparing=false
     display()
     needsDraw=true
@@ -353,6 +368,7 @@ function init() {
   atlasReady.then(atlas=>{
     if(atlas){
       lite.setAtlas(atlas)
+      navigation.setAtlas(atlas)
       document.body.dataset.wasm='1'
     }
   })
@@ -365,7 +381,7 @@ init()
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   const worker=navigator.serviceWorker
-  const saveOffline=()=>worker.controller?.postMessage('save-offline')
+  saveOffline=()=>worker.controller?.postMessage(hd?'save-offline':'save-lite')
   worker.addEventListener('controllerchange',saveOffline)
   worker.register(import.meta.env.BASE_URL+'sw.js',{updateViaCache:'none'})
     .then(()=>worker.ready).then(saveOffline)

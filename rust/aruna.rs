@@ -2,7 +2,12 @@
 //! Compile with npm run wasm. No JS bindings, allocator or external crates required.
 use std::cell::RefCell;
 
-const SIDE: usize = 1024;
+// Matches src/region.js. The same atlas feeds both renderers.
+const SIDE: usize = 1536;
+const CELL: f32 = 3.;
+const X0: f32 = SIDE as f32 / 2.;
+const Z0: f32 = X0 + 510. / CELL;
+const SCALE: f32 = 1. / CELL;
 const AREA: usize = SIDE * SIDE;
 const TILE: usize = 256;
 const PIXELS: usize = 640 * 640;
@@ -44,8 +49,10 @@ pub extern "C" fn island(x: f32, z: f32, w: f32, d: f32, n: usize) {
     }
     DATA.with(|cell| {
         let a = &mut *cell.borrow_mut();
-        let x0 = (x - w) * 0.5 + 512.;
-        let z0 = (z - d) * 0.5 + 768.;
+        let x0 = (x - w) * SCALE + X0;
+        let z0 = (z - d) * SCALE + Z0;
+        let w = w * 2. * SCALE;
+        let d = d * 2. * SCALE;
         let cols = n as f32 / w;
         let rows = n as f32 / d;
         for j in (z0.ceil() as usize)..((z0 + d).ceil() as usize).min(SIDE) {
@@ -134,7 +141,7 @@ fn water_texture(out: &mut [u8]) {
 pub extern "C" fn bake() {
     DATA.with(|cell| {
         let a = &mut *cell.borrow_mut();
-        // Distance to land via a two-pass chamfer transform. Two metres per texel.
+        // Distance to land via a two-pass chamfer transform. Three metres per texel.
         let m = &mut a.shore;
         for j in 0..SIDE {
             for i in 0..SIDE {
@@ -145,10 +152,10 @@ pub extern "C" fn bake() {
                 if j > 0 && i > 0 && i + 1 < SIDE {
                     let row = k - 4 * SIDE;
                     dist = dist
-                        .min(m[k - 4].min(m[row]).saturating_add(5))
-                        .min(m[row - 4].min(m[row + 4]).saturating_add(7));
+                        .min(m[k - 4].min(m[row]).saturating_add(8))
+                        .min(m[row - 4].min(m[row + 4]).saturating_add(11));
                     // The sun is northeast. Track the highest occluder along its rays.
-                    let shadow = m[row + 1 + 4 * (j % 2)].saturating_sub(1);
+                    let shadow = m[row + 1 + 4 * (j % 2)].saturating_sub(1 + (j % 2) as u8);
                     m[k + 1] = height.max(shadow);
                     m[k + 2] = shadow.saturating_sub(height).saturating_mul(32);
                 }
@@ -161,8 +168,8 @@ pub extern "C" fn bake() {
                 let k = (j * SIDE + i) * 4;
                 let row = k + 4 * SIDE;
                 m[k] = m[k]
-                    .min(m[k + 4].min(m[row]).saturating_add(5))
-                    .min(m[row - 4].min(m[row + 4]).saturating_add(7));
+                    .min(m[k + 4].min(m[row]).saturating_add(8))
+                    .min(m[row - 4].min(m[row + 4]).saturating_add(11));
             }
         }
         for idx in SIDE + 1..AREA - SIDE - 1 {
@@ -170,12 +177,12 @@ pub extern "C" fn bake() {
             let h = a.height[idx] as i32;
             let slope_x = a.height[idx - 1] as i32 - a.height[idx + 1] as i32;
             let slope_z = a.height[idx - SIDE] as i32 - a.height[idx + SIDE] as i32;
-            let len = ((slope_x * slope_x + slope_z * slope_z + 16) as f32).sqrt();
-            let sun = (0.48 * slope_x as f32 - 0.72 * slope_z as f32 + 2.0) / len;
+            let len = ((slope_x * slope_x + slope_z * slope_z + 36) as f32).sqrt();
+            let sun = (0.48 * slope_x as f32 - 0.72 * slope_z as f32 + 3.0) / len;
             m[k + 1] = (sun * 109. + 110.) as u8;
             // Store a vegetation mask under the hills for the software renderer.
             if h > 0 {
-                m[k + 3] = (1240. / len) as u8
+                m[k + 3] = (1820. / len) as u8
             }
         }
         water_texture(&mut a.ripples);
@@ -188,7 +195,7 @@ fn rgb(r: f32, g: f32, b: f32) -> u32 {
 }
 #[inline]
 fn map_index(x: f32, z: f32) -> usize {
-    ((z * 0.5 + 768.) as usize).min(1023) * SIDE + ((x * 0.5 + 512.) as usize).min(1023)
+    ((z * SCALE + Z0) as usize).min(SIDE - 1) * SIDE + ((x * SCALE + X0) as usize).min(SIDE - 1)
 }
 
 // Project a coastal heightfield column by column. Front-to-back traversal skips
@@ -222,7 +229,7 @@ pub extern "C" fn draw(
         let half = width as f32 * 0.5;
         for j in waterline..height {
             let dist = (y * focal / (j as f32 + 1. - horizon).max(0.25)).min(2600.);
-            let haze = (dist * 0.00083).min(1.);
+            let haze = ((dist - 42.).max(0.) * 0.00082).min(1.);
             let span = dist / focal;
             let mut wx = x - dist * sin - half * cos * span;
             let mut wz = z - dist * cos + half * sin * span;
@@ -244,7 +251,7 @@ pub extern "C" fn draw(
                 let sparkle =
                     light * light * ((wave + 0.05) * 2.).max(0.) * 200. * (1. - y / dist).max(0.);
                 let shade = 1. - shore[k + 2] as f32 * 0.00165;
-                let white = surf + sparkle + wave * 12.;
+                let white = surf + sparkle + wave * 24.;
                 output[j * width + i] = rgb(
                     mix((7. + shallow * 50. + white) * shade, 143., haze),
                     mix((84. + coast * 143. + white) * shade, 199., haze),
@@ -265,19 +272,20 @@ pub extern "C" fn draw(
             while dist < 1480. && ceiling > 0 {
                 let wx = x + dx * dist;
                 let wz = z + dz * dist;
-                if wz.abs() > 2600. || wx.abs() > 2200. {
+                if (wz + 510.).abs() > 2600. || wx.abs() > 2600. {
                     break;
                 }
                 let ix = map_index(wx, wz);
                 let k = ix * 4;
                 let h = terrain[ix] as f32;
-                if wz >= 509. || wz < -1535. || wx.abs() > 1021. {
+                if ix >= AREA - SIDE || ix % SIDE == SIDE - 1 || wz < -Z0 * CELL || wx < -X0 * CELL
+                {
                     dist += 10.;
                     continue;
                 }
                 if h > 0. {
-                    let tx = (wx * 0.5 + 512.).fract();
-                    let tz = (wz * 0.5 + 768.).fract();
+                    let tx = (wx * SCALE + X0).fract();
+                    let tz = (wz * SCALE + Z0).fract();
                     let height_at = mix(
                         mix(h, terrain[ix + 1] as f32, tx),
                         mix(terrain[ix + SIDE] as f32, terrain[ix + SIDE + 1] as f32, tx),
@@ -296,11 +304,15 @@ pub extern "C" fn draw(
                     let low = ceiling.min((horizon + y * f + 1.) as usize);
                     let high = (horizon + (y - top) * f) as usize;
                     if high < low {
-                        let fog = (dist * 0.00104).min(0.94);
+                        let fog = ((dist - 65.).max(0.)
+                            * (0.00087 + 0.00029 * (1. - height_at / 92.).max(0.)))
+                        .min(0.96);
                         let diffuse = shore[k + 1] as f32 / 255.;
                         let lum = (0.48 + diffuse * 0.73) * (1. - shore[k + 2] as f32 * 0.0013);
                         let (r, g, b) = if h < 3. {
                             (222., 201., 152.)
+                        } else if h > 183. {
+                            (93., 75., 69.)
                         } else if tree {
                             (38. + density * 47., 86. + density * 64., 50.)
                         } else if density > 0.68 {
@@ -320,7 +332,7 @@ pub extern "C" fn draw(
                             let sample = (v * 256 + u) * 4;
                             let detail = (ripples[sample + 2] as f32 - 128.) * 0.17
                                 + (ripples[sample + 1] as f32 - 128.) * 0.16;
-                            let relief = detail * (1. - fog);
+                            let relief = detail * 1.38 * (1. - fog);
                             output[row * width + i] =
                                 rgb(red + relief, green + relief, blue + relief * 0.82);
                         }
@@ -330,7 +342,8 @@ pub extern "C" fn draw(
                         ceiling = high;
                     }
                 }
-                dist += 0.86 + dist * 0.008;
+                // Skip open water in conservative steps using the baked shore distance.
+                dist += (1.04 + dist * 0.008).max(shore[k] as f32 * 0.155);
             }
             // A single mirrored sample per water pixel prevents dark accumulation
             // under tall shorelines when many depth slices overlap.

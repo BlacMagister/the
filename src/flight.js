@@ -1,3 +1,4 @@
+import { centerZ, radius } from './region.js'
 import { Vector3 } from "three/src/math/Vector3.js"
 import { MathUtils } from "three/src/math/MathUtils.js"
 
@@ -9,13 +10,20 @@ export const route = [
   [389, 96, -1245], [480, 73, -1084], [483, 50, -920], [408, 40, -770],
   [318, 44, -590], [345, 68, -400], [435, 82, -245], [472, 64, -55],
   [440, 46, 123], [369, 58, 289],
+  // Southern atolls, the volcanic caldera, and the western sea arches
+  [306, 77, 462], [219, 97, 636], [80, 106, 797], [-106, 81, 882],
+  [-312, 53, 936], [-510, 43, 884], [-703, 58, 758], [-863, 94, 592],
+  [-1048, 139, 489], [-1254, 159, 433], [-1440, 139, 312], [-1510, 106, 112],
+  [-1470, 75, -105], [-1336, 55, -280], [-1169, 44, -407], [-1060, 55, -603],
+  [-1090, 84, -806], [-1227, 105, -968], [-1280, 126, -1173], [-1184, 102, -1377],
+  [-999, 80, -1481], [-790, 58, -1510],
 ].map(([x, y, z]) => new Vector3(x, y, z))
 
 export const gates = route.map((center, i) => {
   const before = route[i - 1] || start
   const after = route[i + 1] || center
   const normal = after.clone().sub(before).normalize()
-  return { center, normal, radius: i === 3 || i === 15 ? 22 : 25 }
+  return { center, normal, radius: [3,15,27,36].includes(i) ? 22 : 25 }
 })
 
 const { clamp, damp } = MathUtils
@@ -83,7 +91,7 @@ export class Flight {
     this.distance += this.speed * dt
     if (position.y < 1.6 || collides(position)) return this.recover('crash')
     if (free) {
-      if (Math.hypot(position.x - 75, position.z + 536) > 1210) return this.recover('boundary')
+      if (Math.hypot(position.x, position.z - centerZ) > radius) return this.recover('boundary')
       return
     }
 

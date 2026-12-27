@@ -7,7 +7,7 @@ const dt = 1/90
 const straight = {x:0,y:0,boost:false}
 const clamp = n => Math.max(-1,Math.min(1,n))
 
-test('every flight path segment clears land, including both stone arches',()=>{
+test('every flight path segment clears land, including all four stone arches',()=>{
   for (const [i,end] of route.entries()) {
     for(let m=0; m<=100; m++){
       const p = (route[i-1] || start).clone().lerp(end,m*.01)
@@ -20,7 +20,7 @@ test('the entire time trial is flyable with joystick input and boost',()=>{
   const f = new Flight()
   const events = []
   let stick = straight
-  for(let i=0;i<90*125;i++){
+  for(let i=0;i<90*240;i++){
     // Simulate a player adjusting the joystick every 100 ms to aim at the next gate.
     if (i%9 === 0) {
       const d = gates[f.count].center.clone().sub(f.position)
@@ -37,10 +37,10 @@ test('the entire time trial is flyable with joystick input and boost',()=>{
     if (event) events.push(event)
     if (event==='finish') break
   }
-  assert.equal(f.count,22)
+  assert.equal(f.count,44)
   assert.equal(f.penalties,0)
-  assert.deepEqual(events,[...Array(21).fill('gate'),'finish'])
-  assert.ok(f.time>45 && f.time<90)
+  assert.deepEqual(events,[...Array(43).fill('gate'),'finish'])
+  assert.ok(f.time>115 && f.time<190)
 })
 
 test('a missed ring resets the aircraft and charges one penalty',()=>{

@@ -1,3 +1,4 @@
+import { coastSize, coastTransform } from './region.js'
 import bytesURL from './aruna.wasm?url&inline'
 import { islands } from './islands.js'
 
@@ -18,7 +19,8 @@ export async function prepareAtlas() {
   }
   kernel.bake()
   return {
-    coast:new Uint8Array(buffer,kernel.address(1),1024*1024*4),
+    coastSize,coastTransform,
+    coast:new Uint8Array(buffer,kernel.address(1),coastSize*coastSize*4),
     waves:new Uint8Array(buffer,kernel.address(2),256*256*4),
     pixels:(w,h)=>new ImageData(new Uint8ClampedArray(buffer,kernel.address(3),w*h*4),w,h),
     draw:kernel.draw,

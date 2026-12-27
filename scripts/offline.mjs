@@ -9,6 +9,13 @@ const entry = page.match(/<script type="module"[^>]* src="\/the\/([^"]+)"><\/scr
 const style = page.match(/<link rel="stylesheet"[^>]* href="\/the\/([^"]+)">/)
 if (!entry || !style) throw new Error('Missing entry assets in Vite output')
 const code = read(entry[1])
+// The renderer must not import the startup module. It already ran inline,
+// so importing it from a separate URL would start a second simulation.
+for (const file of readdirSync('dist')) {
+  if (file.endsWith('.js') && file!==entry[1] && read(file).includes(entry[1])) {
+    throw new Error(file+' imports the inlined game entry')
+  }
+}
 if (code.includes('</script>') || !code.includes('data:application/wasm')) {
   throw new Error('Expected a self-contained startup module')
 }
@@ -49,15 +56,19 @@ self.addEventListener('activate', event=>{
   })())
 })
 // Keep optional downloads off the activation path, including on flaky 4G.
-let pending
+const pending=new Map()
+const core=new Set(['angles.webp','clouds.webp','landing.webp','landing-wide.webp','index.html','icon-192.png','icon-512.png','manifest.webmanifest','icon.svg'])
 self.addEventListener('message',event=>{
-  if(event.data!=='save-offline') return
-  if(!pending) pending=(async()=>{
+  const mode=event.data
+  if(mode!=='save-offline' && mode!=='save-lite') return
+  if(!pending.has(mode)) pending.set(mode,(async()=>{
     const cache=await caches.open(cacheName)
     const saved=new Set((await cache.keys()).map(req=>req.url))
-    await Promise.allSettled([...assets].filter(file=>!saved.has(file)).map(file=>cache.add(file)))
-  })().finally(()=>{pending=null})
-  event.waitUntil(pending)
+    const missing=[...assets].filter(file=>!saved.has(file) && (mode==='save-offline'
+      || core.has(file.slice(scope.length)) || file.endsWith('.woff2')))
+    await Promise.allSettled(missing.map(file=>cache.add(file)))
+  })().finally(()=>pending.delete(mode)))
+  event.waitUntil(pending.get(mode))
 })
 self.addEventListener('fetch', event=>{
   if (event.request.method!=='GET') return

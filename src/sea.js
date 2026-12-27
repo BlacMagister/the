@@ -2,6 +2,11 @@ import * as THREE from 'three'
 
 export const sun = new THREE.Vector3(.398,.182,-1).normalize()
 
+export const shoreUV = `
+  uniform vec3 coastTransform;
+  vec2 coastUV(vec2 p){ return p*coastTransform.x+coastTransform.yz; }
+`
+
 const atmosphere = /* glsl */`
   uniform vec3 solar;
   uniform sampler2D skyMap;
@@ -64,23 +69,35 @@ function data(bytes,n,repeat=false) {
 }
 
 export function ocean(atlas) {
-  const coast=data(atlas.coast,1024)
+  const coast=data(atlas.coast,atlas.coastSize)
+  coast.userData.transform=new THREE.Vector3(...atlas.coastTransform)
   const reflection=new THREE.WebGLRenderTarget(320,180)
   const mirror=new THREE.PerspectiveCamera()
   const look=new THREE.Vector3()
   const proj=new THREE.Matrix4()
   const uniforms={
+    coastTransform:{value:coast.userData.transform},
     solar:{value:sun}, waves:{value:data(atlas.waves,256,true)}, coast:{value:coast},
     reflected:{value:reflection.texture}, mirrorProjection:{value:proj}, t:{value:0},
   }
-  const water=new THREE.Mesh(new THREE.PlaneGeometry(8600,8600),new THREE.ShaderMaterial({
+  // A camera-centred grid with dense vertices nearby and long cells at the horizon.
+  const grid=new THREE.PlaneGeometry(2,2,68,68)
+  const water=new THREE.Mesh(grid,new THREE.ShaderMaterial({
     uniforms,
     vertexShader:`
       varying vec3 world;
       varying vec4 reflectedUv;
       uniform mat4 mirrorProjection;
+      uniform float t;
       void main(){
-        world=(modelMatrix*vec4(position,1.)).xyz;
+        vec2 p=position.xy;
+        p=p*51.+p*p*p*530.+p*p*p*p*p*4400.;
+        p+=vec2(cameraPosition.x,-cameraPosition.z);
+        vec2 q=vec2(p.x,-p.y);
+        float swell=.16*sin(dot(q,vec2(.104,.225))-1.52*t)
+                    +.081*sin(dot(q,vec2(-.33,.15))-1.92*t);
+        float fade=1.-smoothstep(48.,166.,length(cameraPosition.xz-q));
+        world=vec3(q.x,swell*fade,q.y);
         reflectedUv=mirrorProjection*vec4(world,1.);
         gl_Position=projectionMatrix*viewMatrix*vec4(world,1.);
       }`,
@@ -88,6 +105,7 @@ export function ocean(atlas) {
       varying vec3 world;
       varying vec4 reflectedUv;
       uniform sampler2D coast, waves, reflected;
+      ${shoreUV}
       uniform vec3 solar;
       uniform float t;
       void main() {
@@ -95,13 +113,15 @@ export function ocean(atlas) {
         float dist=length(ray);
         vec3 d=ray/dist;
         vec2 p=world.xz;
-        vec3 map=texture2D(coast,p/2048.+vec2(.50049,.75049)).rgb;
+        vec3 map=texture2D(coast,coastUV(p)).rgb;
         // Two crossing wave trains, plus a longer swell to break up their patterns.
         vec3 a=texture2D(waves,p*.009+t*vec2(.003,-.005)).rgb-.5;
         vec3 b=texture2D(waves,mat2(.78,-.63,.63,.78)*p*.021+t*vec2(-.006,-.012)).rgb-.5;
         vec3 c=texture2D(waves,p*.00235+t*vec2(-.001,.002)).rgb-.5;
         vec3 micro=texture2D(waves,p*.07+vec2(.006,.024)*t+a.rg*.03).rgb-.5;
-        vec2 tilt=a.rg*.212+b.gr*.126+c.rg*.14+micro.rg*.078;
+        vec2 tilt=a.rg*.23+b.gr*.146+c.rg*.14+micro.rg*.094;
+        tilt-=vec2(.016,.035)*cos(dot(p,vec2(.104,.225))-1.52*t)*
+              (1.-smoothstep(48.,166.,dist));
         vec3 normal=normalize(vec3(tilt.x,1.,tilt.y));
         float grazing=clamp(1.+dot(d,normal),0.,1.);
         float fresnel=.055+.86*grazing*grazing*grazing*grazing;
@@ -112,17 +132,20 @@ export function ocean(atlas) {
         vec3 deep=mix(vec3(.001,.053,.127),vec3(.001,.203,.266),.46+.71*c.b+.32*a.b);
         vec3 shallows=mix(vec3(.001,.385,.38),vec3(.163,.83,.612),1.-smoothstep(.04,.29,depth));
         vec3 color=mix(deep,shallows,reef);
-        color*=1.+.28*b.g+.13*micro.b;
+        float rippled=sin(p.y*.69+p.x*.36+24.*b.b+7.*a.g+.87*t);
+        color*=1.+.36*b.g+.22*micro.b+reef*.11*rippled;
         color=mix(color,reflectedColor,fresnel+.08);
         // Fresnel reflection, a broad warm sun path and tight specular glints.
         float alignment=max(dot(normal,normalize(solar-d)),0.);
         float shine=pow(alignment,1150.)*3.5+pow(alignment,140.)*.48+pow(alignment,27.)*.14;
         color+=vec3(1.,.745,.405)*shine;
         float surf=map.r+.03*b.b+.024*micro.g;
-        float edge=1.-smoothstep(.012,.084,surf);
+        float edge=1.-smoothstep(.012,.097,surf);
         float breakers=sin(surf*129.-t*2.1+c.b*7.+a.r*2.)*.5+.5;
         float foam=smoothstep(.25,.87,edge*.64+breakers*.5+b.g*.59+micro.r*.5)*edge;
-        color=mix(color,vec3(.88,1.,.98),foam*.93);
+        float caps=smoothstep(.51,.71,a.b+.62*micro.g+.34*c.b)
+                   *(1.-smoothstep(70.,340.,dist));
+        color=mix(color,vec3(.88,1.,.98),min(.96,foam*.95+caps*.63));
         color*=1.-map.b*.57;
         float haze=1.-exp(-dist*.00094);
         color=mix(color,vec3(.46,.715,.82),haze*haze);
@@ -130,7 +153,7 @@ export function ocean(atlas) {
         #include <colorspace_fragment>
       }`,
   }))
-  water.rotation.x=-Math.PI/2
+  water.frustumCulled=false
   water.renderOrder=2
   return {
     water,coast,

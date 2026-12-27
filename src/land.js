@@ -1,27 +1,32 @@
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
-import { sun } from './sea.js'
+import { sun, shoreUV } from './sea.js'
 
 const tau = Math.PI*2
 const light = new THREE.Vector3(.81,.72,-.62).normalize()
 const haze = /* glsl */`
   uniform vec3 solar;
+  ${shoreUV}
   vec3 aerial(vec3 col, vec3 pos){
     vec3 d = pos-cameraPosition;
-    float h = 1.-exp(-max(0., length(d)-42.)*.00136);
-    float glow = pow(max(dot(normalize(d),solar),0.),9.);
-    vec3 air=mix(vec3(.275,.54,.75),vec3(1.,.702,.39),glow);
-    return mix(col,air,h*h*(1.33-.33*h));
+    float range=max(0.,length(d)-82.);
+    // Higher optical density just above the sea. The first 82 m stay clear.
+    float layer=exp(-max(0.,pos.y)*.023)*exp(-abs(cameraPosition.y)*.004);
+    float h=1.-exp(-range*(.00116+layer*.00091));
+    float glow=pow(max(dot(normalize(d),solar),0.),10.);
+    vec3 air=mix(vec3(.244,.509,.757),vec3(1.,.689,.37),glow);
+    air+=vec3(.113,.096,.058)*layer;
+    return mix(col,air,h*(.16+.84*h));
   }
 `
-function landMaterial(rock, foliage, coast) {
-  for (const t of [rock, foliage]) {
+function landMaterial(rock, foliage, coast, surface) {
+  for (const t of [rock, foliage, surface]) {
     t.wrapS=t.wrapT=THREE.RepeatWrapping
-    t.anisotropy=1
-    t.colorSpace=t===rock ? THREE.NoColorSpace : THREE.SRGBColorSpace
+    t.anisotropy=3
+    t.colorSpace=t===surface ? THREE.NoColorSpace : THREE.SRGBColorSpace
   }
   return new THREE.ShaderMaterial({
-    uniforms:{ crag:{value:rock}, shore:{value:coast}, moss:{value:foliage}, solar:{value:sun}, key:{value: light} },
+    uniforms:{ normals:{value:surface}, crag:{value:rock}, coastTransform:{value:coast.userData.transform}, shore:{value:coast}, moss:{value:foliage}, solar:{value:sun}, key:{value: light} },
     vertexShader:`
       varying vec3 vPos,vNormal;
       varying float exposure;
@@ -36,34 +41,51 @@ function landMaterial(rock, foliage, coast) {
       varying vec3 vPos,vNormal;
       varying float exposure;
       uniform vec3 key;
-      uniform sampler2D crag,moss,shore;
+      uniform sampler2D normals,crag,moss,shore;
       ${haze}
       void main(){
         if(vPos.y<-.12) discard;
         vec3 n=normalize(vNormal);
-        vec2 uv=vPos.xz*.0084;
-        vec3 grass=texture2D(moss,uv).rgb;
-        float angle=smoothstep(.18,.82,abs(n.x));
-        vec2 wall=vec2(vPos.x,vPos.y)*vec2(.02,.025);
-        vec2 wall2=vec2(vPos.z,vPos.y)*vec2(.02,.025);
+        vec3 grass=texture2D(moss,vPos.xz*.0175).rgb;
+        float angle=smoothstep(.24,.84,abs(n.x));
+        vec2 wall=vec2(vPos.x,vPos.y)*vec2(.031,.044);
+        vec2 wall2=vec2(vPos.z,vPos.y)*vec2(.031,.044);
+        // Project the matched limestone albedo, normal and roughness maps
+        // onto both steep axes. AO is baked into the albedo.
         vec3 stone=mix(texture2D(crag,wall).rgb,texture2D(crag,wall2).rgb,angle);
-        vec3 seam=texture2D(crag,vPos.xz*.002+vec2(vPos.x+vPos.z,-vPos.y)*vec2(.042,.008)).rgb;
-        float strata=stone.g*1.32+seam.g*.86-.992;
-        float cover=smoothstep(.16,.8,n.y+strata*.78+grass.g*.88-.19)*smoothstep(2.4,7.,vPos.y);
-        vec2 perturb=stone.rb-.5+(seam.rb-.5)*.78;
+        vec3 tex=mix(texture2D(normals,wall).rgb,texture2D(normals,wall2).rgb,angle);
+        vec3 seam=texture2D(crag,vec2(vPos.x+vPos.z,-vPos.y)*vec2(.013,.007)).rgb;
+        float strata=stone.g*1.2+seam.g*.85-.37;
+        float volcano=smoothstep(138.,210.,vPos.y+strata*31.);
+        float cover=smoothstep(.19,.76,n.y+strata*.62+grass.g*.86-.125)
+                    *smoothstep(2.4,7.,vPos.y)*(1.-volcano);
+        vec2 perturb=tex.xy*2.-1.;
         vec3 tangent=vec3(1.-angle,0.,angle);
-        vec3 detail=normalize(n+(perturb.x*tangent+vec3(0.,perturb.y,0.))*(1.9-cover));
+        vec3 detail=normalize(n+(perturb.x*tangent+vec3(0.,perturb.y,0.))*(1.14-.87*cover));
         float sand=(1.-smoothstep(1.5,4.8,vPos.y+strata*4.))*max(.0,n.y);
-        float wet=smoothstep(.4,2.3,vPos.y+strata*.8);
-        vec3 base=mix(vec3(.093,.112,.121),vec3(.482,.46,.381),clamp(.36+strata*1.4,.0,1.));
-        vec3 forest=grass*vec3(.235,.82,.32)+vec3(.01,.048,.014);
+        float wet=smoothstep(.4,3.5,vPos.y+strata*.8);
+        vec3 base=stone*vec3(1.58,1.61,1.59)*(.57+1.85*seam.g)+vec3(.036,.041,.042);
+        base=mix(base,base*vec3(.43,.291,.218),volcano);
+        vec3 forest=grass*vec3(.36,1.18,.45)+vec3(.012,.044,.011);
         vec3 col=mix(base,forest,cover);
-        col=mix(col,vec3(.82,.651,.38)*(.55+grass.r*2.8),sand);
-        float shade=texture2D(shore,vPos.xz/2048.+vec2(.50049,.75049)).b;
-        float diffuse=max(0.,dot(detail,key)+.065)*(1.-.84*shade);
-        vec3 ambient=vec3(.19,.38,.57)*(.48+.51*n.y);
-        col*=exposure*(ambient+diffuse*vec3(1.59,1.35,.83))*(.5+.5*wet);
-        col+=vec3(.005,.013,.022)*(1.-diffuse);
+        col=mix(col,vec3(.82,.651,.38)*(.57+grass.r*2.8),sand);
+        float shade=texture2D(shore,coastUV(vPos.xz)).b;
+        float diffuse=max(0.,dot(detail,key)+.065)*(1.-.81*shade);
+        vec3 ambient=vec3(.315,.47,.61)*(.52+.47*n.y);
+        col*=exposure*(ambient+diffuse*vec3(1.67,1.39,.96))*(.59+.41*wet);
+        // GGX distribution with Schlick Fresnel and Smith visibility. Wet
+        // stone produces a narrower highlight than dry or mossy limestone.
+        vec3 view=normalize(cameraPosition-vPos), halfDir=normalize(key+view);
+        float nv=max(.06,dot(detail,view)),nl=max(0.,dot(detail,key));
+        float nh=max(0.,dot(detail,halfDir));
+        float r=mix(.24,clamp(tex.z,.44,1.),wet);
+        float a=r*r,k=(r+1.)*(r+1.)*.125;
+        float den=nh*nh*(a*a-1.)+1.;
+        float D=a*a/(3.14159*den*den);
+        float F=.035+.965*pow(clamp(1.-dot(view,halfDir),0.,1.),5.);
+        float V=.25/((nv*(1.-k)+k)*(nl*(1.-k)+k));
+        col+=vec3(1.,.89,.68)*D*F*V*nl*(1.-shade)*(1.-cover*.89);
+        col+=vec3(.003,.011,.021)*(1.-diffuse);
         gl_FragColor=vec4(aerial(col,vPos),1.);
         #include <colorspace_fragment>
       }`,
@@ -108,7 +130,7 @@ function islandGeometry(p, cell, rand, noise, step=1) {
     if (i<n && j<n && (step>1 || Math.max(h,heights[k+1],heights[k+n+1],heights[k+n+2])>-.4)) {
       const a=row*(count+1)+col
       indices.push(a,a+count+1,a+1,a+1,a+count+1,a+count+2)
-      if(step===1 && h>2.8 && Math.abs(relief)<5.2 && rand()<.65+noise(px*.071,pz*.071)*.38) {
+      if(step===1 && h>2.8 && h<168 && Math.abs(relief)<5.2 && rand()<.65+noise(px*.071,pz*.071)*.38) {
         const r=1.51+rand()*3.87
         tree(rand,cell,px,h+.22*r,pz,r)
         if(rand()>.53) tree(rand,cell,px+r*.88,h,pz-r*.72,r*.82)
@@ -170,8 +192,8 @@ function mountainRange(scene,noise) {
       const t=tau*i/512, a=Math.cos(t), b=Math.sin(t)
       const h=(255+layer*85+175*noise(a*7,b*7)+63*noise(a*21,b*21)+46*noise(a*75,b*75))
       for(let j=0; j<=6; j++){
-        const r=1270+layer*520+j*64+62*noise(a*27+j,b*27)
-        pts.push(75+a*r,j*(h+44*noise(a*26,j+b*26))/6-20,b*r-536)
+        const r=2280+layer*460+j*64+62*noise(a*27+j,b*27)
+        pts.push(a*r,j*(h+44*noise(a*26,j+b*26))/6-20,b*r-510)
         if(i<512 && j<6){
           const k=i*7+j
           indices.push(k,k+7,k+1,k+7,k+8,k+1)
@@ -186,13 +208,14 @@ function mountainRange(scene,noise) {
   }
 }
 
-export function landscape(scene, rock, foliage, coast, leaves, data) {
+export function landscape(scene, rock, foliage, coast, leaves, data, surface) {
   const {islands, arches, lighthouseSite, randomSeed, noise}=data
   const rand=randomSeed(7532)
-  const terrain=landMaterial(rock,foliage,coast)
+  const terrain=landMaterial(rock,foliage,coast,surface)
   leaves.colorSpace=THREE.SRGBColorSpace
+  leaves.anisotropy=2
   const plants=new THREE.ShaderMaterial({
-    uniforms:{ solar:{value:sun}, atlas:{value:leaves}, shore:{value:coast} },
+    uniforms:{ solar:{value:sun}, atlas:{value:leaves}, coastTransform:{value:coast.userData.transform}, shore:{value:coast} },
     vertexShader:`
       varying vec2 tex;
       varying float tint;
@@ -215,8 +238,8 @@ export function landscape(scene, rock, foliage, coast, leaves, data) {
       void main(){
         vec4 leaf=texture2D(atlas,tex);
         if(leaf.a<.36)discard;
-        float sunlit=1.-.69*texture2D(shore,world.xz/2048.+vec2(.50049,.75049)).b;
-        vec3 lit=leaf.rgb*tint*vec3(.75,.88,.79)*(.41+.88*tex.y)*sunlit;
+        float sunlit=1.-.69*texture2D(shore,coastUV(world.xz)).b;
+        vec3 lit=leaf.rgb*tint*vec3(.87,.94,.82)*(.35+.99*tex.y)*sunlit;
         gl_FragColor=vec4(aerial(lit+vec3(.002,.012,.018),world),1.);
         #include <colorspace_fragment>
       }`,
@@ -256,9 +279,9 @@ export function landscape(scene, rock, foliage, coast, leaves, data) {
     for(const {mesh,grove,near,far} of sectors){
       const sphere=near.boundingSphere
       const range=sphere.center.distanceTo(camera.position)-sphere.radius
-      mesh.visible=range<(mirror ? 800:1500)
-      mesh.geometry=range<(mirror ? 90 : 328*quality) ? near : far
-      grove.visible=range<(mirror ? 80:358*quality)
+      mesh.visible=range<(mirror ? 745:1480)
+      mesh.geometry=range<(mirror ? 82 : 405*quality) ? near : far
+      grove.visible=range<(mirror ? 80:421*quality)
     }
     beacon.parent.visible=beacon.parent.position.distanceTo(camera.position)<590
     beacon.rotation.y=time*.82

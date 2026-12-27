@@ -12,7 +12,7 @@ function image(name) {
 
 export function lightweight(canvas) {
   const ctx=canvas.getContext('2d',{alpha:false})
-  const sky=image('clouds'), plane=image('player')
+  const sky=image('clouds'), plane=image('angles')
   const tile=document.createElement('canvas')
   const blit=tile.getContext('2d')
   let width,height,pixels,atlas,scale=1,total=0,frames=0
@@ -20,11 +20,11 @@ export function lightweight(canvas) {
   const tau=Math.PI*2
 
   function resize() {
-    const ratio=Math.min(1.5,880/Math.max(1,innerWidth,innerHeight))
+    const ratio=Math.min(devicePixelRatio || 1,2.5,1540/Math.max(1,innerWidth,innerHeight))
     width=canvas.width=Math.max(1,Math.round(innerWidth*ratio))
     height=canvas.height=Math.max(1,Math.round(innerHeight*ratio))
     if(atlas) {
-      const k=scale*Math.min(1,608/Math.max(width,height),Math.sqrt(185000/(width*height)))
+      const k=scale*Math.min(1,860/Math.max(width,height),Math.sqrt(346000/(width*height)))
       tile.width=Math.max(1,Math.round(width*k))
       tile.height=Math.max(1,Math.round(height*k))
       pixels=atlas.pixels(tile.width,tile.height)
@@ -50,7 +50,7 @@ export function lightweight(canvas) {
       const u=.127-Math.atan2(sin,cos)/tau+time*.000075
       const left=width*.5-(u-Math.floor(u))*size
       const h=size/4.8
-      ctx.globalAlpha=.67
+      ctx.globalAlpha=.81
       for (let k=-1;k<=1;k++) ctx.drawImage(sky,left+k*size,horizon-h,size,h)
       ctx.globalAlpha=1
     }
@@ -202,14 +202,70 @@ export function lightweight(canvas) {
     }
   }
 
-  function aircraft(flight) {
+  let spin=0, last=0, burst=-2, previousCount=0
+  function aircraft(flight,time) {
     const p=project(flight.position)
     const span=Math.min(.59*width,.59*height)*(.94-flight.turbo*.095)
     ctx.save()
-    ctx.translate(p.x,p.y)
-    ctx.rotate(-flight.roll)
+    ctx.translate(p.x,p.y+span*.0027*Math.sin(time*5.))
+    const wake=Math.min(1,.93*flight.turbo+Math.abs(flight.turn)*.53)
+    const bank=-flight.roll+.005*Math.sin(time*4.)
+    if (flight.count>previousCount) burst=time
+    previousCount=flight.count
+    const life=(time-burst)*1.5
+    if (life<1) {
+      ctx.globalAlpha=1-life
+      ctx.fillStyle='#ffdd76'
+      for(let i=0;i<33;i++){
+        const a=i*2.4, r=span*(.3+life*(.32+(i%7)*.079))
+        ctx.fillRect(Math.cos(a)*r,Math.sin(a)*r,span*.011,span*.006)
+      }
+      ctx.globalAlpha=1
+    }
+    if(wake>.03) {
+      for(const dir of [-1,1]){
+        const dx=Math.cos(bank)*span*.43*dir,dy=Math.sin(bank)*span*.43*dir
+        const end=dx*2.1+flight.turn*span*.34
+        const gradient=ctx.createLinearGradient(dx,dy,end,dy*2+span*.56)
+        gradient.addColorStop(0,'#eaffffcc')
+        gradient.addColorStop(1,'#eaffff00')
+        ctx.strokeStyle=gradient
+        ctx.lineWidth=span*.007
+        ctx.globalAlpha=wake
+        ctx.beginPath()
+        ctx.moveTo(dx,dy)
+        ctx.quadraticCurveTo(dx*1.4,dy*1.3+span*.22,end,dy*2+span*.56)
+        ctx.stroke()
+      }
+      ctx.globalAlpha=1
+    }
+    if(flight.position.y<10) {
+      ctx.fillStyle='#defdff'
+      ctx.globalAlpha=1-flight.position.y/10
+      for(let i=0;i<36;i++) {
+        const a=(time*1.66+i*.618)%1
+        ctx.fillRect((i%2?1:-1)*span*(.15+a*(.19+.34*Math.sin(i*2.5))),span*(.12+a*.42-.17*Math.sin(a*3+i)),span*.008,span*.01)
+      }
+      ctx.globalAlpha=1
+    }
+    ctx.rotate(bank)
     if(plane.naturalWidth) {
-      ctx.drawImage(plane,-span/2,-span*.204,span,span*.408)
+      const frame=flight.turn>.45?1:flight.turn<-.45?2:flight.pitch>.23?3:flight.pitch<-.23?4:0
+      spin=(spin+Math.min(.12,time-last)*(25+flight.turbo*14))%tau
+      last=time
+      ctx.save()
+      ctx.scale(span,span)
+      ctx.translate(frame===1?-.047:frame===2?.047:0,-.052)
+      ctx.rotate(spin)
+      for(let i=0;i<3;i++){
+        ctx.rotate(tau/3)
+        ctx.fillStyle='#29354489'
+        ctx.fillRect(-.006,.016,.012,.108)
+        ctx.fillStyle='#ffb72aca'
+        ctx.fillRect(-.005,.124,.01,.015)
+      }
+      ctx.restore()
+      ctx.drawImage(plane,0,frame*320,768,320,-span/2,-span*5/24,span,span*5/12)
     } else {
       ctx.scale(span/100,span/100)
       ctx.fillStyle='#e73421'
@@ -231,7 +287,7 @@ export function lightweight(canvas) {
     if(menu) return
     cos=Math.cos(flight.yaw)
     sin=Math.sin(flight.yaw)
-    const chase=width<height ? 13.75*height/width : 16.5
+    const chase=width<height ? 13.75/Math.max(.395,width/height) : 16.5
     x=flight.position.x+sin*chase
     z=flight.position.z+cos*chase
     y=Math.max(2,flight.position.y+chase*(.27-flight.pitch*.7))
@@ -246,14 +302,17 @@ export function lightweight(canvas) {
     } else silhouettes()
     landmarks()
     if(!flight.free) race(flight.count,time)
-    aircraft(flight)
+    aircraft(flight,time)
   }
   function adapt(dt) {
     total+=Math.min(dt,.15)
     if(++frames<30) return
     const fps=frames/total
-    if(fps<29 && scale>.58) {
-      scale=Math.max(.58,scale-.14)
+    if(fps<28 && scale>.78) {
+      scale=Math.max(.78,scale-.11)
+      resize()
+    } else if (fps>54 && scale<1) {
+      scale=Math.min(1,scale+.035)
       resize()
     }
     frames=total=0
