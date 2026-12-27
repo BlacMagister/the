@@ -1,41 +1,29 @@
 import { regions, centerZ, radius, coastSize, span } from './region.js'
-import { islands } from './islands.js'
 
 // North-up chart. Sample the same shoreline as the sea shader once, then
 // only update the small heading marker a few times per second.
-export function chart(radar,overview,place) {
+export function chart(radar,overview,place,coast) {
   const map=document.createElement('canvas')
   const n=512
   map.width=map.height=n
   const ctx=map.getContext('2d')
-  let next=0, coast, baked=false
+  let next=0, baked=false
   const pos=x=>n*(.5+x/span)
   function bake() {
-    if(coast) {
-      const image=ctx.createImageData(n,n)
-      const rgba=image.data
-      for(let i=0;i<n*n;i++) {
-        const x=Math.floor((i%n)*coastSize/n)
-        const z=Math.floor(Math.floor(i/n)*coastSize/n)
-        const k=(z*coastSize+x)*4
-        const sea=coast[k]
-        const shading=coast[k+1]*.285
-        rgba[4*i]=sea?16:78+shading
-        rgba[4*i+1]=sea?108-sea*.23:154+shading
-        rgba[4*i+2]=sea?144-sea*.25:106+shading
-        rgba[4*i+3]=255
-      }
-      ctx.putImageData(image,0,0)
-    } else {
-      ctx.fillStyle='#0d4058'
-      ctx.fillRect(0,0,n,n)
-      ctx.fillStyle='#6db68b'
-      for(const p of islands){
-        ctx.beginPath()
-        ctx.ellipse(pos(p.x),pos(p.z-centerZ),p.w*n/span,p.d*n/span,0,0,Math.PI*2)
-        ctx.fill()
-      }
+    const image=ctx.createImageData(n,n)
+    const rgba=image.data
+    for(let i=0;i<n*n;i++) {
+      const x=Math.floor((i%n)*coastSize/n)
+      const z=Math.floor(Math.floor(i/n)*coastSize/n)
+      const k=(z*coastSize+x)*4
+      const sea=coast[k]
+      const shading=coast[k+1]*.285
+      rgba[4*i]=sea?16:78+shading
+      rgba[4*i+1]=sea?108-sea*.23:154+shading
+      rgba[4*i+2]=sea?144-sea*.25:106+shading
+      rgba[4*i+3]=255
     }
+    ctx.putImageData(image,0,0)
     ctx.lineWidth=1.4
     ctx.strokeStyle='#b3edff27'
     for(let i=1;i<8;i++){
@@ -97,5 +85,5 @@ export function chart(radar,overview,place) {
     c.fillStyle='#ffda46';c.fill()
     c.restore()
   }
-  return {draw,setAtlas(atlas){coast=atlas.coast;baked=false}}
+  return {draw}
 }

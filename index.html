@@ -38,7 +38,6 @@
       </defs>
     </svg>
     <div id="cover" aria-hidden="true"></div>
-    <canvas id="simple" hidden aria-label="Kepulauan Aruna, mode ringan"></canvas>
     <canvas id="scene" hidden aria-label="Pemandangan 3D Kepulauan Aruna"></canvas>
     <main id="home-screen">
       <div class="best glass">
@@ -84,7 +83,6 @@
       <div id="flash"></div>
     </div>
     <div id="utilities" hidden>
-      <button class="round glass" id="quality" aria-label="Pilih grafis">Lite</button>
       <button class="round glass" id="volume" aria-label="Matikan suara"><svg><use href="#sound"/></svg></button>
       <button class="round glass" id="full" aria-label="Layar penuh"><svg><use href="#expand"/></svg></button>
       <button class="round glass" id="hold" aria-label="Jeda" hidden><svg><use href="#pause"/></svg></button>
@@ -109,35 +107,32 @@
         </div>
       </article>
     </div>
-    <div id="status" role="status" hidden></div>
     <section id="loading" hidden>
       <svg class="badge" viewBox="0 0 172 40"><use href="#wings"/></svg>
       <strong>Skybound</strong>
-      <span id="loading-text">Menyiapkan penerbangan…</span>
+      <span id="loading-text" role="status">Menyiapkan dunia 3D…</span>
       <div class="bar"></div>
-      <button class="action blue" id="retry" hidden>Muat ulang</button>
+      <button class="action gold" id="retry" hidden>Muat ulang</button>
     </section>
     <noscript>Aktifkan JavaScript untuk menerbangkan pesawat.</noscript>
     <script>
-      // This recovery path works even when the main module never downloads.
-      window.skyboundRetry = function () {
-        if (document.body.dataset.ready) return
+      // Remain usable even if the entry module cannot load.
+      document.getElementById('retry').onclick = function () { location.reload() }
+      window.showLoadError = function (message) {
         document.getElementById('loading').hidden = false
         document.querySelector('.bar').hidden = true
-        document.getElementById('loading-text').textContent = 'Kontrol belum termuat. Coba lagi dengan mode ringan.'
-        var retry = document.getElementById('retry')
-        retry.hidden = false
-        retry.onclick = function () { location.replace('./android.html?mode=ringan&t='+Date.now()) }
+        document.getElementById('loading-text').textContent = message
+        document.getElementById('retry').hidden = false
       }
       document.addEventListener('click',function(e) {
         if (!document.body.dataset.ready && e.target.closest('.modes button')) {
           window.pendingMode=e.target.closest('button').id
-          var status=document.getElementById('status')
-          status.textContent='Menyiapkan kontrol…'
-          status.hidden=false
+          document.getElementById('loading').hidden = false
         }
       })
-      setTimeout(window.skyboundRetry,12000)
+      setTimeout(function () {
+        if (!document.body.dataset.ready) window.showLoadError('Game belum termuat. Periksa koneksi internet lalu muat ulang.')
+      },12000)
     </script>
     <script type="module" src="/src/main.js"></script>
   </body>
