@@ -1,0 +1,21 @@
+{
+  "name": "skybound",
+  "description": "Permainan terbang 3D di atas Kepulauan Aruna.",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0 --port 3000 --base /the/",
+    "build": "vite build --base /the/ && node scripts/offline.mjs",
+    "preview": "vite preview --host 0.0.0.0 --port 3000 --base /the/",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@fontsource-variable/outfit": "^6.0.0",
+    "@fontsource/barlow-condensed": "^6.0.0",
+    "three": "^0.180.0"
+  },
+  "devDependencies": {
+    "vite": "^7.3.8"
+  }
+}
