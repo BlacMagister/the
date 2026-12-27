@@ -6,9 +6,12 @@ const red = '#e62316', cream = '#fff3d2', ink = '#162b3b', gold = '#ffb329'
 
 function decal(width, height, draw) {
   const canvas = document.createElement('canvas')
-  canvas.width = width
-  canvas.height = height
-  draw(canvas.getContext('2d'), width, height)
+  const scale=width>=1024 ? .5 : 1
+  canvas.width = width*scale
+  canvas.height = height*scale
+  const ctx=canvas.getContext('2d')
+  ctx.scale(scale,scale)
+  draw(ctx, width, height)
   const texture = new THREE.CanvasTexture(canvas)
   texture.colorSpace = THREE.SRGBColorSpace
   texture.anisotropy = 4
@@ -18,11 +21,13 @@ function decal(width, height, draw) {
 function paint(ctx, w, h) {
   ctx.fillStyle = red
   ctx.fillRect(0, 0, w, h)
-  // Fine variations in the lacquer.
-  for (let i = 0; i < w * h / 9; i++) {
-    ctx.fillStyle = i % 2 ? '#ffcc9324' : '#57171824'
-    ctx.fillRect(Math.random() * w, Math.random() * h, 1.5, 1)
-  }
+  // Avoid hundreds of thousands of tiny draw calls during mobile startup.
+  const sheen = ctx.createLinearGradient(0,0,0,h)
+  sheen.addColorStop(0,'#ffb26e15')
+  sheen.addColorStop(.45,'#b2241100')
+  sheen.addColorStop(1,'#65001830')
+  ctx.fillStyle=sheen
+  ctx.fillRect(0,0,w,h)
 }
 
 function seam(ctx, x, y, length, horizontal = false) {
@@ -127,7 +132,7 @@ function surface(points, uvs, rows, cols, flip = false) {
 // Cross sections run from the nose towards the tail. The canopy only uses the upper half.
 function hull(profile, arc = circle) {
   const points = [], uv = [], n = 48
-  const min = profile[0][0], len = profile.at(-1)[0] - min
+  const min = profile[0][0], len = profile[profile.length - 1][0] - min
   for (const [z, rx, ry = rx, y = 0] of profile) {
     for (let i = 0; i <= n; i++) {
       const t = i / n
@@ -158,10 +163,15 @@ function airfoil(side) {
   return surface(points, uv, profile.length, n + 1, side > 0)
 }
 
-export function makePlane() {
+export function makePlane(envMap) {
   const plane = new THREE.Group()
   function material(color, metalness = .14, roughness = .32, extra = {}) {
-    return new THREE.MeshStandardMaterial({ color, metalness, roughness, ...extra })
+    const {envMapIntensity=1,...opts}=extra
+    return new THREE.MeshPhongMaterial({
+      color, shininess:Math.max(10,160*(1.-roughness*1.7)), envMap,
+      specular:new THREE.Color().setScalar(.12+metalness*.64),
+      combine:THREE.MixOperation,reflectivity:envMapIntensity*(.018+metalness*.35), ...opts,
+    })
   }
   const enamel = material(red, .22, .25)
   const stripe = material(cream)
@@ -169,10 +179,10 @@ export function makePlane() {
   const chrome = material('#abbcc6', .84, .23)
   const metal = material('#253340', .60, .32)
   const dark = material('#131e25', .3, .55)
-  const glass = material('#246483', .46, .14, { transparent: true, opacity: .64, envMapIntensity: 2.4, depthWrite: false })
+  const glass = material('#246483', .46, .14, { transparent: true, opacity: .84, envMapIntensity: 1.65, depthWrite: false })
   const lacquer = map => material(0xffffff, .17, .3, { map })
   const wingMat = lacquer(decal(1024, 512, wingPaint))
-  const ball = new THREE.SphereGeometry(1, 16, 10)
+  const ball = new THREE.SphereGeometry(1, 12, 8)
   const box = new THREE.BoxGeometry()
   function add(geometry, mat, x = 0, y = 0, z = 0, parent = plane) {
     const part = new THREE.Mesh(geometry, mat)
@@ -192,7 +202,7 @@ export function makePlane() {
     return add(new THREE.TubeGeometry(curve, Math.max(3, vertices.length + 1), size, 6, false), mat)
   }
   function band(z, r, size, mat) {
-    return add(new THREE.TorusGeometry(r, size, 8, 56), mat, 0, 0, z)
+    return add(new THREE.TorusGeometry(r, size, 5, 36), mat, 0, 0, z)
   }
 
   add(hull([

@@ -1,13 +1,14 @@
-import { Vector3 } from 'three'
-import { createWorld } from './world.js'
+import { Vector3 } from 'three/src/math/Vector3.js'
+import { lightweight } from './lite.js'
+import { prepareAtlas } from './native.js'
 import { Flight, formatTime, gates } from './flight.js'
-import { collides } from './islands.js'
+import * as terrain from './islands.js'
 import { controls } from './controls.js'
 import { Sound } from './sound.js'
 
 const id = name => document.getElementById(name)
 const scene = id('scene')
-const hud = id('hud')
+const simple = id('simple')
 const flash = id('flash')
 const message = id('feedback')
 const aim = id('aim')
@@ -18,6 +19,9 @@ const step = 1/90
 let state = 'loading', previous = '', time = 0, countIn = 0, accumulator = 0
 let lastFrame = 0, messageUntil = 0, lastCount = 0, world
 let steered = false, needsDraw = true
+let lite, hd, request, statusTimer, preparing=false
+const mode = new URLSearchParams(location.search).get('mode')
+const atlasReady = prepareAtlas().catch(()=>null)
 let best = +read('best') || 0
 sound.muted = read('muted') === '1'
 
@@ -53,6 +57,7 @@ function pulse(hit) {
 function screen(value) {
   state = document.body.dataset.screen = value
   const home = state === 'home'
+  if(home && hd) world=hd
   const playing = state === 'playing' || state === 'ready'
   const help = state === 'help'
   const finished = state === 'finish'
@@ -63,6 +68,9 @@ function screen(value) {
   show('utilities',!modal)
   show('full',home && document.fullscreenEnabled && (document.fullscreenElement || !matchMedia('(display-mode: fullscreen)').matches))
   show('hold',playing)
+  show('quality',home)
+  if (!home) show('status',false)
+  display()
   show('overlay',modal)
   show('guide',help)
   show('dismiss',help)
@@ -192,7 +200,8 @@ function guide() {
     aim.hidden = true
     return
   }
-  projected.copy(gates[flight.count].center).project(world.camera)
+  if (world===lite) lite.target(gates[flight.count].center,projected)
+  else projected.copy(gates[flight.count].center).project(world.camera)
   const {x,y,z} = projected
   const sx = x*innerWidth*.5, sy = -y*innerHeight*.5
   const k = Math.max(Math.abs(x)/.8,Math.abs(y)/.66)
@@ -214,7 +223,7 @@ function update(dt) {
   } else if (state === 'playing') {
     accumulator += dt
     while (accumulator >= step && state === 'playing') {
-      const result = flight.step(step,input.axes,collides)
+      const result = flight.step(step,input.axes,terrain.collides)
       accumulator -= step
       if (result) event(result)
     }
@@ -228,7 +237,7 @@ function frame(now) {
   if (document.hidden) return
   const menu = state === 'home' || state === 'help'
   const playing = state === 'playing' || state === 'ready'
-  if (!needsDraw && !playing && state !== 'home') return
+  if (!needsDraw && !playing && (state !== 'home' || world===lite)) return
   const elapsed = (now-lastFrame)/1000
   // Save power on the title screen and on high refresh rate displays.
   if (!needsDraw && elapsed < (playing ? .014 : .031)) return
@@ -236,52 +245,129 @@ function frame(now) {
   const dt = Math.max(0, Math.min(.12,elapsed))
   time += dt
   update(dt)
-  world.render(time,flight,menu,state === 'ready' ? countIn : 0)
+  try {
+    world.render(time,flight,menu,state === 'ready' ? countIn : 0)
+  } catch (error) {
+    if(world===lite) throw error
+    useLite()
+    lite.render(time,flight,menu)
+  }
   if (playing) guide()
   if (playing && !needsDraw) world.adapt(elapsed)
   needsDraw = false
 }
 
-function failed(text) {
-  show('loading',true)
-  label('loading-text',text)
-  document.querySelector('.bar').hidden=true
-  show('retry',true)
-  id('retry').onclick = ()=>location.reload()
+function info(text) {
+  clearTimeout(statusTimer)
+  label('status',text)
+  show('status',true)
+  statusTimer=setTimeout(()=>show('status',false),2500)
+}
+
+function display() {
+  const low=world===lite
+  document.body.dataset.renderer=low?'lite':'3d'
+  const cover=low && (state==='home' || state==='help')
+  show('cover',cover)
+  show('simple',low && !cover)
+  show('scene',!low)
+  label('quality',low?'Lite':'3D')
+  id('quality').setAttribute('aria-label',low?'Aktifkan grafis 3D':'Pakai mode ringan')
+  id('quality').classList.toggle('busy',preparing)
+}
+
+// A lost context must never take the simulation or the touch controls down with it.
+function useLite() {
+  if (request) request.abort()
+  preparing=false
+  hd=null
+  world=lite
+  display()
+  needsDraw=true
 }
 scene.addEventListener('webglcontextlost',e=>{
   e.preventDefault()
-  pause()
-  failed('Grafis terhenti. Muat ulang untuk terbang lagi.')
+  if (!lite) return
+  useLite()
+  if(state==='home') info('Mode ringan aktif')
 })
-async function init() {
-  if (!window.WebGL2RenderingContext) {
-    failed('Game ini memerlukan WebGL 2. Buka di Chrome Android versi terbaru.')
-    return
-  }
+
+async function prepare3D(manual=false) {
+  if(preparing || hd) return
+  request=new AbortController()
+  const signal=request.signal
+  preparing=true
+  display()
+  const deadline=setTimeout(()=>{if(!signal.aborted) useLite()},11000)
   try {
-    const fonts = Promise.allSettled([
-      document.fonts.load('italic 900 48px "Barlow Condensed"'),
-      document.fonts.load('600 18px "Outfit Variable"'),
-    ])
-    world = await createWorld(scene)
-    world.render(0,flight,true)
-    await fonts
-    screen('home')
-    show('loading',false)
-    document.body.dataset.ready='1'
-    lastFrame=performance.now()
-    requestAnimationFrame(frame)
-  } catch (e) {
-    console.error(e)
-    failed('Gagal memuat game. Periksa koneksi dan dukungan WebGL 2 di Chrome.')
+    const atlas=await atlasReady
+    if(signal.aborted) return
+    if(!atlas || !window.WebGL2RenderingContext) throw new Error('Lite')
+    if(!scene.getContext('webgl2',{antialias:(navigator.deviceMemory||6)>4 && navigator.hardwareConcurrency>4,alpha:false})) throw new Error('WebGL 2 disabled')
+    const {createWorld}=await import('./world.js')
+    if(signal.aborted) return
+    const next=await createWorld(scene,atlas,signal,{terrain,gates})
+    if(signal.aborted) return
+    // Never surprise the player with a camera change in the middle of a run.
+    if(state==='home' || state==='help'){
+      next.render(time,flight,true)
+      if (signal.aborted) return
+      world=next
+    }
+    hd=next
+    preparing=false
+    display()
+    needsDraw=true
+    if(manual && state==='home') info('Grafis 3D aktif')
+  } catch(error) {
+    if(signal.aborted) return
+    console.warn('Skybound menggunakan mode ringan.',error)
+    useLite()
+    if(manual) info('3D belum tersedia. Mode ringan aktif.')
+  } finally {
+    clearTimeout(deadline)
   }
+}
+
+id('quality').onclick=()=>{
+  if(world!==lite || preparing) {
+    save('graphics','lite')
+    useLite()
+    info('Mode ringan aktif')
+  } else {
+    save('graphics','auto')
+    info('Menyiapkan grafis 3D…')
+    prepare3D(true)
+  }
+}
+
+function init() {
+  lite=lightweight(simple)
+  world=lite
+  screen('home')
+  show('loading',false)
+  show('status',false)
+  document.body.dataset.ready='1'
+  lastFrame=performance.now()
+  requestAnimationFrame(frame)
+  atlasReady.then(atlas=>{
+    if(atlas){
+      lite.setAtlas(atlas)
+      document.body.dataset.wasm='1'
+    }
+  })
+  if(window.pendingMode) id(window.pendingMode).click()
+  const explicitLite=mode==='ringan' || (mode!=='3d' && read('graphics')==='lite')
+  // Let the menu paint first, without awaiting fonts, 3D textures or shaders.
+  if (!explicitLite) requestAnimationFrame(()=>requestAnimationFrame(()=>prepare3D()))
 }
 init()
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
-  window.addEventListener('load',()=>{
-    navigator.serviceWorker.register(import.meta.env.BASE_URL + 'sw.js')
-      .catch(()=>{ /* Caching is optional in private mode. */ })
-  })
+  const worker=navigator.serviceWorker
+  const saveOffline=()=>worker.controller?.postMessage('save-offline')
+  worker.addEventListener('controllerchange',saveOffline)
+  worker.register(import.meta.env.BASE_URL+'sw.js',{updateViaCache:'none'})
+    .then(()=>worker.ready).then(saveOffline)
+    .catch(()=>{ /* Offline storage is optional. */ })
 }

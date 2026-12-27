@@ -1,9 +1,7 @@
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
-import { islands, arches, lighthouseSite, randomSeed, noise } from './islands.js'
 import { sun } from './sea.js'
 
-const rand = randomSeed(7532)
 const tau = Math.PI*2
 const light = new THREE.Vector3(.81,.72,-.62).normalize()
 const haze = /* glsl */`
@@ -12,18 +10,18 @@ const haze = /* glsl */`
     vec3 d = pos-cameraPosition;
     float h = 1.-exp(-max(0., length(d)-42.)*.00136);
     float glow = pow(max(dot(normalize(d),solar),0.),9.);
-    vec3 air=mix(vec3(.28,.61,.82),vec3(1.,.69,.364),glow);
+    vec3 air=mix(vec3(.275,.54,.75),vec3(1.,.702,.39),glow);
     return mix(col,air,h*h*(1.33-.33*h));
   }
 `
-function landMaterial(rock, foliage) {
+function landMaterial(rock, foliage, coast) {
   for (const t of [rock, foliage]) {
     t.wrapS=t.wrapT=THREE.RepeatWrapping
-    t.anisotropy=2
-    t.colorSpace=THREE.SRGBColorSpace
+    t.anisotropy=1
+    t.colorSpace=t===rock ? THREE.NoColorSpace : THREE.SRGBColorSpace
   }
   return new THREE.ShaderMaterial({
-    uniforms:{ crag:{value:rock}, moss:{value:foliage}, solar:{value:sun}, key:{value: light} },
+    uniforms:{ crag:{value:rock}, shore:{value:coast}, moss:{value:foliage}, solar:{value:sun}, key:{value: light} },
     vertexShader:`
       varying vec3 vPos,vNormal;
       varying float exposure;
@@ -38,29 +36,34 @@ function landMaterial(rock, foliage) {
       varying vec3 vPos,vNormal;
       varying float exposure;
       uniform vec3 key;
-      uniform sampler2D crag,moss;
+      uniform sampler2D crag,moss,shore;
       ${haze}
       void main(){
         if(vPos.y<-.12) discard;
         vec3 n=normalize(vNormal);
-        vec3 blend=pow(abs(n),vec3(4.0));
-        blend/=dot(blend,vec3(1.0));
-        vec3 p=vPos*vec3(.013,.024,.013);
-        vec3 sampleX=texture2D(crag,p.zy).rgb;
-        vec3 sampleZ=texture2D(crag,p.xy).rgb;
-        vec3 grass=texture2D(moss,p.xz*.68).rgb;
-        vec3 stone=sampleX*blend.x+sampleZ*(blend.y+blend.z);
-        float height=grass.r+stone.r-.28;
-        float shrub=smoothstep(.23,.74,n.y+height*1.86)*smoothstep(1.6,7.,vPos.y);
-        float sand=1.-smoothstep(1.3,5.4,vPos.y+height*9.);
-        vec3 rockColor=mix(stone.bgr*vec3(.86,.78,.68),stone*vec3(1.36,1.46,1.38),.67);
-        vec3 green=grass*vec3(.34,.91,.23)+vec3(.013,.051,.011);
-        vec3 col=mix(rockColor,green,shrub);
-        col=mix(col,vec3(.66,.54,.319)*(.54+grass.r*3.),sand*max(.0,n.y));
-        float diffuse=max(0.,dot(n,key)+.035);
-        vec3 ambient=vec3(.22,.4,.61)*(.46+.45*n.y);
-        col*=exposure*(ambient+diffuse*vec3(1.48,1.22,.73));
-        col+=vec3(.003,.015,.025)*(1.-diffuse);
+        vec2 uv=vPos.xz*.0084;
+        vec3 grass=texture2D(moss,uv).rgb;
+        float angle=smoothstep(.18,.82,abs(n.x));
+        vec2 wall=vec2(vPos.x,vPos.y)*vec2(.02,.025);
+        vec2 wall2=vec2(vPos.z,vPos.y)*vec2(.02,.025);
+        vec3 stone=mix(texture2D(crag,wall).rgb,texture2D(crag,wall2).rgb,angle);
+        vec3 seam=texture2D(crag,vPos.xz*.002+vec2(vPos.x+vPos.z,-vPos.y)*vec2(.042,.008)).rgb;
+        float strata=stone.g*1.32+seam.g*.86-.992;
+        float cover=smoothstep(.16,.8,n.y+strata*.78+grass.g*.88-.19)*smoothstep(2.4,7.,vPos.y);
+        vec2 perturb=stone.rb-.5+(seam.rb-.5)*.78;
+        vec3 tangent=vec3(1.-angle,0.,angle);
+        vec3 detail=normalize(n+(perturb.x*tangent+vec3(0.,perturb.y,0.))*(1.9-cover));
+        float sand=(1.-smoothstep(1.5,4.8,vPos.y+strata*4.))*max(.0,n.y);
+        float wet=smoothstep(.4,2.3,vPos.y+strata*.8);
+        vec3 base=mix(vec3(.093,.112,.121),vec3(.482,.46,.381),clamp(.36+strata*1.4,.0,1.));
+        vec3 forest=grass*vec3(.235,.82,.32)+vec3(.01,.048,.014);
+        vec3 col=mix(base,forest,cover);
+        col=mix(col,vec3(.82,.651,.38)*(.55+grass.r*2.8),sand);
+        float shade=texture2D(shore,vPos.xz/2048.+vec2(.50049,.75049)).b;
+        float diffuse=max(0.,dot(detail,key)+.065)*(1.-.84*shade);
+        vec3 ambient=vec3(.19,.38,.57)*(.48+.51*n.y);
+        col*=exposure*(ambient+diffuse*vec3(1.59,1.35,.83))*(.5+.5*wet);
+        col+=vec3(.005,.013,.022)*(1.-diffuse);
         gl_FragColor=vec4(aerial(col,vPos),1.);
         #include <colorspace_fragment>
       }`,
@@ -69,8 +72,8 @@ function landMaterial(rock, foliage) {
 
 // Static scenery is batched into spatial cells so the GPU can skip entire islands.
 function chunk(map, x,z) {
-  const id=Math.floor(x/365)+32*Math.floor(z/365)
-  if(!map.has(id)) map.set(id,{ rocks:[], leaves:[], colors:[] })
+  const id=Math.floor(x/240)+32*Math.floor(z/240)
+  if(!map.has(id)) map.set(id,{ rocks:[], distant:[], leaves:[], colors:[] })
   return map.get(id)
 }
 function geometry(positions, indices, occlusion) {
@@ -83,59 +86,32 @@ function geometry(positions, indices, occlusion) {
 }
 
 // Shaded leaf clusters are baked onto an atlas. One pair of triangles per crown.
-function canopyMap() {
-  const c=document.createElement('canvas')
-  c.width=512
-  c.height=128
-  const ctx=c.getContext('2d')
-  const r=randomSeed(753)
-  for(let i=0; i<4; i++){
-    const x=i*128+64
-    for(let j=0; j<100; j++){
-      const a=r()*tau
-      const d=Math.sqrt(r())*48
-      const dx=Math.cos(a)*d, dy=Math.sin(a)*d*.90
-      const k=r()*9+4
-      const brightness=.59+(dx-dy)*.006+r()*.33
-      for(let l=0; l<45; l++){
-        const theta=r()*tau
-        const mx=Math.sin(theta)*r()*k, my=Math.cos(theta)*r()*k
-        const value=brightness*(.76+(mx-my)*.025+r()*.36)
-        const size=1+r()*3.5
-        ctx.fillStyle='rgb('+Math.round(98*value*value)+','+Math.round(149*value)+','+Math.round(60*value+16)+')'
-        ctx.beginPath()
-        ctx.ellipse(x+dx+mx,64+dy+my,size,size*.7,theta,0,tau)
-        ctx.fill()
-      }
-    }
-  }
-  const tex=new THREE.CanvasTexture(c)
-  tex.colorSpace=THREE.SRGBColorSpace
-  return tex
-}
-function tree(cell,x,y,z,r) {
-  const value=.44+rand()*.67, h=(.68+rand()*.6)*r, id=Math.floor(rand()*4)
+function tree(rand,cell,x,y,z,r) {
+  const value=.46+rand()*.75, h=(.79+rand()*.52)*r, id=y<8 && rand()<.36 ? 3 : Math.floor(rand()*3)
   // Vertex xyz stores the center, and uv.w stores the atlas column and brightness.
   for(const k of [0,1,2,2,1,3]){
-    cell.leaves.push(x,y,z)
+    cell.leaves.push(x,id===3 ? y+.72*h : y,z)
     cell.colors.push(k%2 ? r : -r,k>1 ? h : -h,id,value)
   }
 }
-function islandGeometry(p, cell) {
+function islandGeometry(p, cell, rand, noise, step=1) {
   const {x,z,n,w,d,heights}=p
   const positions=[],indices=[],shade=[]
-  for(let j=0; j<=n; j++) for(let i=0; i<=n; i++) {
+  const count=Math.ceil(n/step)
+  for(let row=0;row<=count;row++) for(let col=0;col<=count;col++) {
+    const j=Math.min(n,row*step),i=Math.min(n,col*step)
     const k=j*(n+1)+i
     const px=x+(i*2/n-1)*w, pz=z+(j*2/n-1)*d, h=heights[k]
     positions.push(px,h,pz)
     const relief = h-(heights[k+1]+heights[k-1]+heights[k+n+1]+heights[k-n-1])*.25
     let ao=.8+THREE.MathUtils.clamp((relief || 0)*.062,-.39,.25)
-    if (i<n && j<n && Math.max(h,heights[k+1],heights[k+n+1],heights[k+n+2])>-.4) {
-      indices.push(k,k+n+1,k+1,k+1,k+n+1,k+n+2)
-      if(h>3.8 && Math.abs(relief)<6.8 && rand()<.46+noise(px*.071,pz*.071)*.34) {
-        const r=2.1+rand()*4.3
-        tree(cell,px,h+.5,pz,r)
-        if(rand()>.52) tree(cell,px+r*.7,h,pz-r*.84,r*.76)
+    if (i<n && j<n && (step>1 || Math.max(h,heights[k+1],heights[k+n+1],heights[k+n+2])>-.4)) {
+      const a=row*(count+1)+col
+      indices.push(a,a+count+1,a+1,a+1,a+count+1,a+count+2)
+      if(step===1 && h>2.8 && Math.abs(relief)<5.2 && rand()<.65+noise(px*.071,pz*.071)*.38) {
+        const r=1.51+rand()*3.87
+        tree(rand,cell,px,h+.22*r,pz,r)
+        if(rand()>.53) tree(rand,cell,px+r*.88,h,pz-r*.72,r*.82)
         ao *= .51
       }
     }
@@ -144,7 +120,7 @@ function islandGeometry(p, cell) {
   return geometry(positions,indices,shade)
 }
 
-function rockArch({x,z,y,a,b,yaw}, cell) {
+function rockArch({x,z,y,a,b,yaw}, cell,rand) {
   const positions=[],indices=[],shade=[], rings=38, sides=17
   for(let i=0; i<=rings; i++) {
     const t=Math.PI*i/rings
@@ -157,7 +133,7 @@ function rockArch({x,z,y,a,b,yaw}, cell) {
       const py=y-b+Math.sin(t)*(b+Math.cos(u)*dr)
       positions.push(px,py,pz)
       shade.push(.75+.21*Math.cos(u)+.14*rand())
-      if(Math.cos(u)>.76 && rand()<.24) tree(cell,px,py,pz,rand()*3.4+1.8)
+      if(Math.cos(u)>.76 && rand()<.24) tree(rand,cell,px,py,pz,rand()*3.4+1.8)
       if(i<rings) {
         const k=i*sides+j, next=i*sides+(j+1)%sides
         indices.push(k,k+sides,next,next,k+sides,next+sides)
@@ -167,7 +143,7 @@ function rockArch({x,z,y,a,b,yaw}, cell) {
   return geometry(positions,indices,shade)
 }
 
-function mountainRange(scene) {
+function mountainRange(scene,noise) {
   const material = new THREE.ShaderMaterial({
     uniforms:{solar:{ value:sun }},
     vertexShader:`
@@ -210,10 +186,13 @@ function mountainRange(scene) {
   }
 }
 
-export function landscape(scene, rock, foliage) {
-  const terrain=landMaterial(rock,foliage)
+export function landscape(scene, rock, foliage, coast, leaves, data) {
+  const {islands, arches, lighthouseSite, randomSeed, noise}=data
+  const rand=randomSeed(7532)
+  const terrain=landMaterial(rock,foliage,coast)
+  leaves.colorSpace=THREE.SRGBColorSpace
   const plants=new THREE.ShaderMaterial({
-    uniforms:{ solar:{value:sun}, atlas:{value:canopyMap()} },
+    uniforms:{ solar:{value:sun}, atlas:{value:leaves}, shore:{value:coast} },
     vertexShader:`
       varying vec2 tex;
       varying float tint;
@@ -231,12 +210,13 @@ export function landscape(scene, rock, foliage) {
       varying vec2 tex;
       varying float tint;
       varying vec3 world;
-      uniform sampler2D atlas;
+      uniform sampler2D atlas,shore;
       ${haze}
       void main(){
         vec4 leaf=texture2D(atlas,tex);
-        if(leaf.a<.45)discard;
-        vec3 lit=leaf.rgb*tint*vec3(.69,.68,.51)*(.34+.97*tex.y);
+        if(leaf.a<.36)discard;
+        float sunlit=1.-.69*texture2D(shore,world.xz/2048.+vec2(.50049,.75049)).b;
+        vec3 lit=leaf.rgb*tint*vec3(.75,.88,.79)*(.41+.88*tex.y)*sunlit;
         gl_FragColor=vec4(aerial(lit+vec3(.002,.012,.018),world),1.);
         #include <colorspace_fragment>
       }`,
@@ -244,43 +224,55 @@ export function landscape(scene, rock, foliage) {
   const cells=new Map()
   for (const p of islands) {
     const cell=chunk(cells,p.x,p.z)
-    cell.rocks.push(islandGeometry(p,cell))
+    cell.rocks.push(islandGeometry(p,cell,rand,noise))
+    cell.distant.push(islandGeometry(p,cell,rand,noise,3))
   }
   for(const arch of arches) {
     const cell=chunk(cells,arch.x,arch.z)
-    cell.rocks.push(rockArch(arch,cell))
+    const g=rockArch(arch,cell,rand)
+    cell.rocks.push(g)
+    cell.distant.push(g)
   }
-  const groves=[]
+  const sectors=[]
   for(const cell of cells.values()){
-    const mesh=new THREE.Mesh(mergeGeometries(cell.rocks),terrain)
+    const near=mergeGeometries(cell.rocks)
+    const far=mergeGeometries(cell.distant)
+    near.computeBoundingSphere()
+    far.computeBoundingSphere()
+    const mesh=new THREE.Mesh(near,terrain)
     scene.add(mesh)
     const g=new THREE.BufferGeometry()
     g.setAttribute('position',new THREE.Float32BufferAttribute(cell.leaves,3))
     g.setAttribute('leaf',new THREE.Float32BufferAttribute(cell.colors,4))
     g.computeBoundingSphere()
     const grove=new THREE.Mesh(g,plants)
-    groves.push(grove)
+    sectors.push({mesh,grove,near,far})
     scene.add(grove)
   }
-  mountainRange(scene)
+  mountainRange(scene,noise)
   const beacon=lighthouse(scene,lighthouseSite)
-  const flock=birds(scene)
-  return function animate(camera,time) {
-    for(const grove of groves){
-      const sphere=grove.geometry.boundingSphere
-      grove.visible=sphere.center.distanceTo(camera.position)<560+sphere.radius
+  const flock=birds(scene,rand)
+  return function animate(camera,time,mirror,quality) {
+    for(const {mesh,grove,near,far} of sectors){
+      const sphere=near.boundingSphere
+      const range=sphere.center.distanceTo(camera.position)-sphere.radius
+      mesh.visible=range<(mirror ? 800:1500)
+      mesh.geometry=range<(mirror ? 90 : 328*quality) ? near : far
+      grove.visible=range<(mirror ? 80:358*quality)
     }
+    beacon.parent.visible=beacon.parent.position.distanceTo(camera.position)<590
     beacon.rotation.y=time*.82
-    flock(time)
+    scene.userData.nearLagoon=camera.position.z>-200
+    flock(time,mirror)
   }
 }
 
 function lighthouse(scene,{x,y,z}) {
   const model = new THREE.Group()
   model.position.set(x,y,z)
-  const white=new THREE.MeshStandardMaterial({color:0xffefcd})
-  const red=new THREE.MeshStandardMaterial({color:0xd43121})
-  const dark=new THREE.MeshStandardMaterial({color:0x24313a})
+  const white=new THREE.MeshLambertMaterial({color:0xffefcd})
+  const red=new THREE.MeshLambertMaterial({color:0xd43121})
+  const dark=new THREE.MeshLambertMaterial({color:0x24313a})
   function part(top,base,height,y,mat) {
     const mesh=new THREE.Mesh(new THREE.CylinderGeometry(top,base,height,16),mat)
     mesh.position.y=y
@@ -290,7 +282,7 @@ function lighthouse(scene,{x,y,z}) {
   part(6,7,6,0,white)
   for(let i=0; i<5; i++) part(4.85-i*.35,5.2-i*.35,5.2,5.6+5.2*i,i%2 ? red : white)
   part(4.71,3.4,1.75,29.6,dark)
-  part(2.9,2.9,5.2,33.1,new THREE.MeshStandardMaterial({color:0xffdf93,emissive:0xffab39}))
+  part(2.9,2.9,5.2,33.1,new THREE.MeshLambertMaterial({color:0xffdf93,emissive:0xffab39}))
   part(.35,3.8,3.5,37.2,red)
   part(.17,.17,4,40,dark)
   for (let i=0; i<10; i++){
@@ -303,11 +295,20 @@ function lighthouse(scene,{x,y,z}) {
   const bulb=new THREE.Mesh(new THREE.SphereGeometry(1.15),new THREE.MeshBasicMaterial({color:0xfffdec}))
   bulb.position.set(3.13,33,0)
   beacon.add(bulb)
+  const groups=new Map()
+  for(const mesh of [...model.children]){
+    if(!mesh.isMesh) continue
+    mesh.updateMatrix()
+    if(!groups.has(mesh.material)) groups.set(mesh.material,[])
+    groups.get(mesh.material).push(mesh.geometry.applyMatrix4(mesh.matrix))
+    model.remove(mesh)
+  }
+  for(const [mat,geos] of groups) model.add(new THREE.Mesh(mergeGeometries(geos),mat))
   scene.add(model)
   return beacon
 }
 
-function birds(scene) {
+function birds(scene,rand) {
   const flock=[]
   const mat=new THREE.MeshBasicMaterial({ color:0x293943, side:THREE.DoubleSide })
   const wing=new THREE.BufferGeometry()
@@ -323,7 +324,9 @@ function birds(scene) {
     scene.add(gull)
     flock.push({gull,x:-68+rand()*160,y:110+rand()*36,z:-30+rand()*145})
   }
-  return t=>flock.forEach(({gull,x,y,z},i)=>{
+  return (t,mirror)=>flock.forEach(({gull,x,y,z},i)=>{
+    gull.visible=!mirror && scene.userData.nearLagoon
+    if(!gull.visible) return
     const a=t*.09+i*.67
     gull.position.set(x+Math.sin(a)*52,y+Math.sin(a*3)*3,z+42*Math.cos(a))
     gull.rotation.y=-a+1

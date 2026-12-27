@@ -1,4 +1,5 @@
-import { Vector3, MathUtils } from 'three'
+import { Vector3 } from "three/src/math/Vector3.js"
+import { MathUtils } from "three/src/math/MathUtils.js"
 
 export const start = new Vector3(0, 62, 295)
 export const route = [

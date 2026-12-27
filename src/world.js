@@ -1,10 +1,9 @@
 import * as THREE from 'three'
 import { makePlane } from './plane.js'
 import { landscape } from './land.js'
-import { coastTexture, ocean, skyDome } from './sea.js'
-import { gates } from './flight.js'
+import { ocean, skyDome } from './sea.js'
 
-function ringCourse(scene) {
+function ringCourse(scene,gates) {
   const course=new THREE.Group()
   scene.add(course)
   const rings=[]
@@ -50,36 +49,43 @@ const axis=new THREE.Vector3(0,0,1)
 const vertex=new THREE.Vector3()
 const orbit=new THREE.Euler()
 
-export async function createWorld(canvas) {
-  const renderer=new THREE.WebGLRenderer({canvas,antialias:true,powerPreference:'high-performance',alpha:false})
+export async function createWorld(canvas,atlas,signal,worldData) {
+  const loader=new THREE.TextureLoader()
+  const [sky,rock,foliage,leaves]=await Promise.all(['clouds','cliffs','ground','groves'].map(name=>loader.loadAsync(import.meta.env.BASE_URL+name+'.webp')))
+  if(signal.aborted) return
+  const small=(navigator.deviceMemory||6)<=4 || navigator.hardwareConcurrency<=4
+  const context=canvas.getContext('webgl2',{antialias:!small,alpha:false,powerPreference:'default'})
+  if (!context || context.isContextLost()) throw new Error('WebGL 2 context unavailable')
+  const renderer=new THREE.WebGLRenderer({canvas,context,alpha:false})
+  renderer.debug.onShaderError=()=>{ throw new Error('Shader unsupported') }
   renderer.shadowMap.enabled=true
   renderer.shadowMap.type=THREE.PCFShadowMap
   const scene=new THREE.Scene()
   const camera=new THREE.PerspectiveCamera(53,1,.35,4800)
-  const loader=new THREE.TextureLoader()
-  const [sky,rock,foliage]=await Promise.all(['aruna','karst','rumput'].map(name=>loader.loadAsync(import.meta.env.BASE_URL+name+'.webp')))
   sky.colorSpace=THREE.SRGBColorSpace
-  scene.add(skyDome(sky))
+  const dome=skyDome(sky)
+  scene.add(dome)
   const env=document.createElement('canvas')
   env.width=256
   env.height=128
-  env.getContext('2d').drawImage(sky.image,0,0,256,128)
+  const ctx=env.getContext('2d')
+  ctx.fillStyle='#3a7984'
+  ctx.fillRect(0,0,256,128)
+  ctx.drawImage(sky.image,0,0,256,64)
   const envMap=new THREE.CanvasTexture(env)
   envMap.mapping=THREE.EquirectangularReflectionMapping
   envMap.colorSpace=THREE.SRGBColorSpace
-  scene.environment=envMap
-  scene.environmentIntensity=.68
-  const sea=ocean(sky,coastTexture())
+  const sea=ocean(atlas)
   scene.add(sea.water)
-  const terrain=landscape(scene,rock,foliage)
-  const course=ringCourse(scene)
-  const {plane,propeller}=makePlane()
+  const terrain=landscape(scene,rock,foliage,sea.coast,leaves,worldData.terrain)
+  const course=ringCourse(scene,worldData.gates)
+  const {plane,propeller}=makePlane(envMap)
   scene.add(plane)
-  const fill=new THREE.HemisphereLight(0xfff8ea,0x76c1ef,1.2)
-  const key=new THREE.DirectionalLight(0xffe2b1,2.65)
-  const edge=new THREE.DirectionalLight(0xffddac,2.15)
+  const fill=new THREE.HemisphereLight(0xfff8ea,0x87caf7,1.74)
+  const key=new THREE.DirectionalLight(0xffe4bc,2.44)
+  const edge=new THREE.DirectionalLight(0xffddac,1.88)
   key.castShadow=true
-  key.shadow.mapSize.set(512,512)
+  key.shadow.mapSize.setScalar(small ? 256 : 512)
   Object.assign(key.shadow.camera,{left:-6,right:6,top:6,bottom:-6,near:1,far:35})
   key.shadow.normalBias=.016
   key.shadow.bias=-.0004
@@ -89,14 +95,30 @@ export async function createWorld(canvas) {
   function resize(){
     const w=window.innerWidth,h=window.innerHeight
     camera.aspect=w/h
-    const ratio=Math.min(window.devicePixelRatio || 1,2,Math.sqrt(1070000/(w*h)))*scale
-    renderer.setPixelRatio(ratio)
-    renderer.setSize(w,h)
+    const ratio=Math.min(window.devicePixelRatio || 1,2,Math.sqrt((small ? 510000 : 830000)/(w*h)))*scale
+    renderer.setSize(Math.max(1,Math.round(w*ratio)),Math.max(1,Math.round(h*ratio)),false)
     sea.resize(w*ratio,h*ratio)
     frame=0
   }
   resize()
   window.addEventListener('resize',resize)
+  signal.addEventListener('abort',()=>{
+    window.removeEventListener('resize',resize)
+    const materials=new Set()
+    scene.traverse(obj=>{
+      if(!obj.isMesh) return
+      obj.geometry.dispose()
+      materials.add(obj.material)
+    })
+    for(const material of materials) {
+      material.map?.dispose()
+      material.dispose()
+    }
+    for(const texture of [rock,leaves,sky,foliage,envMap]) texture.dispose()
+    sea.dispose()
+    key.shadow.dispose()
+    renderer.dispose()
+  },{once:true})
 
   function title(time) {
     const ar=camera.aspect, portrait=ar<=1
@@ -104,7 +126,7 @@ export async function createWorld(canvas) {
     camera.position.set(Math.sin(time*.078)*9,94+Math.sin(time*.27)*2,300+Math.cos(time*.075)*4)
     camera.rotation.set(portrait ? -.067 : -.098,portrait ? -.25 : .025,-.012,'YXZ')
     const visibleHeight=2*Math.tan(camera.fov*Math.PI/360)
-    const size=portrait ? Math.min(1.045,.52/ar) : Math.min(.52, .95/ar)
+    const size=portrait ? Math.min(1.065,.565/ar) : Math.min(.52, .95/ar)
     const depth=9.35/(visibleHeight*ar*size)
     const x=portrait ? .535 : .68, y=portrait ? .473 : .475
     plane.position.set((x-.5)*ar*depth*visibleHeight,(.5-y)*depth*visibleHeight+Math.sin(time*1.4)*.075,-depth)
@@ -134,14 +156,17 @@ export async function createWorld(canvas) {
     key.target.position.copy(plane.position)
     key.position.copy(plane.position).add(vertex.set(6,10,4))
     propeller.rotation.z=time*35
-    terrain(camera,time)
+    dome.material.uniforms.t.value=time
     course(flight.count,time,!menu && !flight.free)
-    const reflect=frame%(scale<.8 ? 5 : 3)===0 || countIn>.65
+    const quality=scale*(small ? .74 : 1.)
+    const reflect=frame%(quality<.8 ? 5 : 3)===0 || countIn>.65
     if(reflect) {
+      terrain(camera,time,true,quality)
       plane.visible=false
       renderer.shadowMap.autoUpdate=false
     }
     sea.draw(renderer,scene,camera,time,reflect)
+    terrain(camera,time,false,quality)
     plane.visible=true
     renderer.shadowMap.autoUpdate=true
     renderer.render(scene,camera)
@@ -150,13 +175,13 @@ export async function createWorld(canvas) {
   // Reduce pixel cost during play on slower GPUs. DOM controls stay at native resolution.
   function adapt(dt) {
     accumulated += Math.min(.15,dt)
-    if (++samples < 45) return
+    if (++samples < 30 && accumulated<.75) return
     const fps=samples/accumulated
     const previous=scale
-    if (fps<29 && scale>.62) scale=Math.max(.62,scale-.13)
+    if (fps<32 && scale>.62) scale=Math.max(.62,scale-.13)
     if (fps>54 && scale<1) scale=Math.min(1,scale+.06)
     if (previous!==scale) resize()
     samples=accumulated=0
   }
-  return {render,camera,adapt}
+  return {render,camera,adapt,resize,renderer}
 }

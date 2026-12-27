@@ -1,40 +1,43 @@
 import * as THREE from 'three'
-import { islands, randomSeed } from './islands.js'
 
-export const sun = new THREE.Vector3(.49,.152,-1).normalize()
+export const sun = new THREE.Vector3(.398,.182,-1).normalize()
 
 const atmosphere = /* glsl */`
   uniform vec3 solar;
   uniform sampler2D skyMap;
+  uniform float t;
   vec3 sky(vec3 d) {
-    float longitude = atan(d.x, -d.z) * 0.15915494 + .565;
-    float latitude = asin(clamp(d.y, -.999, .999)) * .31831 + .5;
-    vec3 light = texture2D(skyMap, vec2(longitude,latitude)).rgb;
-    float facing = max(dot(d,solar),0.);
-    float glow = pow(facing,14.);
-    float horizon = 1.-smoothstep(0.,.16,d.y);
-    // Grade the open sky towards turquoise and keep sunlight warm.
-    light *= mix(vec3(.55,1.02,1.12),vec3(1.22,1.03,.87),glow);
-    light += vec3(.13,.095,.046)*glow;
-    light = mix(light,mix(vec3(.54,.80,.93),vec3(1.,.8,.52),glow),horizon*.64);
-    light += vec3(1.,.64,.23)*pow(facing,350.)*.56;
-    light += vec3(3.,2.6,1.8)*smoothstep(.9998,.99995,facing);
+    float u=atan(d.x,-d.z)*.15915494+.127;
+    float v=asin(max(0.,min(d.y,.99999)))*.63662;
+    vec3 photo=texture2D(skyMap,vec2(u+t*.000075,min(1.,v*1.2))).rgb;
+    float facing=max(dot(d,solar),0.);
+    float halo=pow(facing,12.);
+    float low=1.-smoothstep(.0,.42,d.y);
+    float cloud=smoothstep(.42,.93,photo.g);
+    vec3 ambient=mix(vec3(.025,.222,.499),vec3(.39,.719,.88),low);
+    vec3 light=mix(ambient,photo*vec3(.72,1.25,1.32),.52);
+    vec3 cumulus=photo*mix(vec3(.91,.98,1.),vec3(1.30,1.01,.73),halo);
+    light=mix(light,cumulus,cloud);
+    light=mix(light,vec3(1.,.683,.374),halo*(.42+.21*low)*(1.-.58*cloud));
+    light+=vec3(1.0,.53,.24)*pow(facing,75.)*.48;
+    light+=vec3(1.0,.67,.33)*pow(facing,630.)*.58;
+    light+=vec3(2.5,2.2,1.6)*smoothstep(.99982,.99991,facing);
     return light;
   }
 `
 
 export function skyDome(texture) {
-  texture.wrapS = THREE.RepeatWrapping
-  const mesh = new THREE.Mesh(new THREE.SphereGeometry(3900,44,18), new THREE.ShaderMaterial({
-    side: THREE.BackSide, depthWrite:false, depthTest:false,
-    uniforms: { solar:{ value:sun }, skyMap:{ value:texture } },
-    vertexShader: `
+  texture.wrapS=THREE.RepeatWrapping
+  const mesh = new THREE.Mesh(new THREE.SphereGeometry(3900,32,12),new THREE.ShaderMaterial({
+    side:THREE.BackSide,depthWrite:false,
+    uniforms:{solar:{value:sun},skyMap:{value:texture},t:{value:0}},
+    vertexShader:`
       varying vec3 direction;
       void main(){
         direction=position;
         gl_Position=projectionMatrix*vec4(mat3(viewMatrix)*position,1.);
       }`,
-    fragmentShader: `
+    fragmentShader:`
       varying vec3 direction;
       ${atmosphere}
       void main(){
@@ -42,114 +45,35 @@ export function skyDome(texture) {
         #include <colorspace_fragment>
       }`,
   }))
-  mesh.renderOrder = -100
-  mesh.frustumCulled = false
+  // Draw the sky last so the depth buffer rejects covered fragments.
+  mesh.renderOrder=4
+  mesh.frustumCulled=false
   return mesh
 }
 
-// Bake the shoreline and the islands' shadows once, independent of screen resolution.
-export function coastTexture() {
-  const size = 1024
-  const land = new Uint8Array(size*size)
-  const shade = new Uint8Array(size*size)
-  const rgba = new Uint8Array(size*size*4)
-  for (const p of islands) {
-    const {x,z,n,d,w,heights} = p
-    const dx = w / n, dz = d / n
-    for (let j=0; j<n; j++) for (let i=0; i<n; i++) {
-      const k = i+j*(n+1)
-      const h = (heights[k]+heights[k+1]+heights[k+n+1]+heights[k+n+2])*.25
-      const a = Math.round((x - w)*.5 + i*dx + 512)
-      const b = Math.round((z - d)*.5 + j*dz + 768)
-      for (let u=0; u<Math.ceil(dx); u++) for (let v=0; v<Math.ceil(dz); v++) {
-        const offset = a+u + size*(b+v)
-        land[offset] = Math.max(land[offset], Math.min(255, Math.max(0, 125+h*24)))
-      }
-      for (let s=0; s<h; s+=3) {
-        const offset = a - Math.round(.52*s) + size*(b+Math.round(.82*s))
-        for (let v=0; v<4; v++) shade.fill(255, offset+size*v, offset+size*v+4)
-      }
-    }
+function data(bytes,n,repeat=false) {
+  const texture=new THREE.DataTexture(bytes,n,n)
+  texture.magFilter=texture.minFilter=THREE.LinearFilter
+  if(repeat) {
+    texture.wrapS=texture.wrapT=THREE.RepeatWrapping
+    texture.generateMipmaps=true
+    texture.minFilter=THREE.LinearMipmapLinearFilter
   }
-  function blur(source, r) {
-    const tmp = new Uint8Array(source.length)
-    const out = new Uint8Array(source.length)
-    const weight = 1 / (r*2+1)
-    for (let i=0; i<size; i++) {
-      let sum=0
-      for (let j=-r; j<size; j++) {
-        if (j+r<size) sum += source[i*size+j+r]
-        if (j>r) sum -= source[i*size+j-r-1]
-        if (j>=0) tmp[i*size+j] = sum*weight
-      }
-    }
-    for (let i=0; i<size; i++) {
-      let sum=0
-      for (let j=-r; j<size; j++) {
-        if (j+r<size) sum += tmp[(j+r)*size+i]
-        if (j>r) sum -= tmp[(j-r-1)*size+i]
-        if (j>=0) out[j*size+i] = sum*weight
-      }
-    }
-    return out
-  }
-  const depth = blur(blur(land,11),10)
-  const edge = blur(land,2)
-  const shadow = blur(shade,2)
-  for (let i=0; i<land.length; i++) {
-    rgba[4*i]=edge[i]
-    rgba[4*i+1]=depth[i]
-    rgba[4*i+2]=shadow[i]
-    rgba[4*i+3]=255
-  }
-  const texture = new THREE.DataTexture(rgba,size,size)
-  texture.magFilter = texture.minFilter = THREE.LinearFilter
-  texture.needsUpdate = true
+  texture.needsUpdate=true
   return texture
 }
 
-function waves() {
-  const rand = randomSeed(3434), n = 256
-  const data = new Uint8Array(n*n*4), heights = new Float32Array(n*n)
-  for (let r=4; r<=128; r*=2) {
-    const values = Float32Array.from({length:r*r}, rand)
-    for (let i=0; i<n; i++) for (let j=0; j<n; j++) {
-      const a=i*r/n, b=j*r/n, x=a|0, y=b|0
-      const u=(a-x)**2*(3-2*(a-x)), v=(b-y)**2*(3-2*(b-y))
-      const x1=(x+1)%r, y1=(y+1)%r
-      heights[i+j*n] += ((values[x+r*y]*(1-u)+values[x1+r*y]*u)*(1-v)
-        + (values[x+r*y1]*(1-u)+values[x1+r*y1]*u)*v)*4/r
-    }
+export function ocean(atlas) {
+  const coast=data(atlas.coast,1024)
+  const reflection=new THREE.WebGLRenderTarget(320,180)
+  const mirror=new THREE.PerspectiveCamera()
+  const look=new THREE.Vector3()
+  const proj=new THREE.Matrix4()
+  const uniforms={
+    solar:{value:sun}, waves:{value:data(atlas.waves,256,true)}, coast:{value:coast},
+    reflected:{value:reflection.texture}, mirrorProjection:{value:proj}, t:{value:0},
   }
-  for (let i=0; i<n; i++) for (let j=0; j<n; j++) {
-    const k=i+j*n
-    data[4*k]=MathUtilsByte(128+1500*(heights[k]-heights[(i+1)%n+j*n]))
-    data[4*k+1]=MathUtilsByte(128+1500*(heights[k]-heights[i+((j+1)%n)*n]))
-    data[4*k+2]=MathUtilsByte(heights[k]*128)
-    data[4*k+3]=255
-  }
-  const tex = new THREE.DataTexture(data,n,n)
-  tex.wrapS=tex.wrapT=THREE.RepeatWrapping
-  tex.generateMipmaps=true
-  tex.magFilter=THREE.LinearFilter
-  tex.minFilter=THREE.LinearMipmapLinearFilter
-  tex.needsUpdate=true
-  return tex
-}
-
-function MathUtilsByte(v) { return Math.max(0,Math.min(255,v)) }
-
-export function ocean(skyMap, coastMap) {
-  const reflection = new THREE.WebGLRenderTarget(480,270)
-  const mirror = new THREE.PerspectiveCamera()
-  const look = new THREE.Vector3()
-  const proj = new THREE.Matrix4()
-  const uniforms = {
-    solar: {value:sun}, skyMap:{value:skyMap}, waves:{value:waves()},
-    coast:{value:coastMap}, reflected:{value:reflection.texture},
-    mirrorProjection:{value:proj}, t:{value:0},
-  }
-  const water = new THREE.Mesh(new THREE.PlaneGeometry(8600,8600),new THREE.ShaderMaterial({
+  const water=new THREE.Mesh(new THREE.PlaneGeometry(8600,8600),new THREE.ShaderMaterial({
     uniforms,
     vertexShader:`
       varying vec3 world;
@@ -164,67 +88,80 @@ export function ocean(skyMap, coastMap) {
       varying vec3 world;
       varying vec4 reflectedUv;
       uniform sampler2D coast, waves, reflected;
+      uniform vec3 solar;
       uniform float t;
-      ${atmosphere}
       void main() {
         vec3 ray=world-cameraPosition;
         float dist=length(ray);
         vec3 d=ray/dist;
         vec2 p=world.xz;
-        vec3 map=texture2D(coast,p/2048.+vec2(.5,.75)).rgb;
-        vec3 a=texture2D(waves,p*vec2(.011,.024)+t*vec2(.006,-.009)).rgb-.5;
-        vec3 b=texture2D(waves,p*.038-t*vec2(.015,.012)).rgb-.5;
-        vec3 c=texture2D(waves,p*.0032+t*vec2(.002,.003)).rgb-.5;
-        vec2 bend=(a.xy*.22+b.yx*.13+c.xy*.145) * mix(.58,1.,smoothstep(0.,150.,dist));
-        vec3 normal=normalize(vec3(bend.x,1.,bend.y));
-        float fresnel=.047+.85*pow(clamp(1.+dot(d,normal),0.,1.),3.65);
-        vec2 uv=reflectedUv.xy/reflectedUv.w*.5+.5+bend*vec2(.12,.20);
-        vec3 reflectedColor=texture2D(reflected,clamp(uv,.001,.999)).rgb;
-        float diffuse=clamp(.21-.4*c.b+map.g*1.85+.04*b.g,0.,1.);
-        vec3 deep=mix(vec3(.002,.092,.173), vec3(.009,.40,.44),diffuse);
-        deep=mix(deep,vec3(.07,.74,.60),smoothstep(.07,.54,map.g+c.b*.12));
-        vec3 color=mix(deep,reflectedColor,fresnel);
-        vec3 h=normalize(solar-d);
-        float shine=max(dot(normal,h),0.);
-        float spark=pow(shine,1450.)*4.1+pow(shine,180.)*.46+pow(shine,24.)*.22;
-        color+=vec3(1.,.775,.417)*spark;
-        float edge=map.r+a.b*.21+sin(map.r*58.-t*2.+c.b*14.)*.044;
-        float foam=smoothstep(.20,.43,edge)*smoothstep(-.24,.2,b.b+a.r);
-        color=mix(color,vec3(.84,1.,.98),foam);
-        color*=1.-map.b*.55;
-        float haze=1.-exp(-dist*.00087);
-        color=mix(color,sky(normalize(vec3(d.x,.0,d.z))),haze*haze);
+        vec3 map=texture2D(coast,p/2048.+vec2(.50049,.75049)).rgb;
+        // Two crossing wave trains, plus a longer swell to break up their patterns.
+        vec3 a=texture2D(waves,p*.009+t*vec2(.003,-.005)).rgb-.5;
+        vec3 b=texture2D(waves,mat2(.78,-.63,.63,.78)*p*.021+t*vec2(-.006,-.012)).rgb-.5;
+        vec3 c=texture2D(waves,p*.00235+t*vec2(-.001,.002)).rgb-.5;
+        vec3 micro=texture2D(waves,p*.07+vec2(.006,.024)*t+a.rg*.03).rgb-.5;
+        vec2 tilt=a.rg*.212+b.gr*.126+c.rg*.14+micro.rg*.078;
+        vec3 normal=normalize(vec3(tilt.x,1.,tilt.y));
+        float grazing=clamp(1.+dot(d,normal),0.,1.);
+        float fresnel=.055+.86*grazing*grazing*grazing*grazing;
+        vec2 uv=reflectedUv.xy/reflectedUv.w*.5+.5+tilt*vec2(.16,.27);
+        vec3 reflectedColor=texture2D(reflected,clamp(uv,.002,.998)).rgb;
+        float depth=clamp(map.r+.25*c.b+.093*a.b,0.,1.);
+        float reef=1.-smoothstep(.03,.67,depth);
+        vec3 deep=mix(vec3(.001,.053,.127),vec3(.001,.203,.266),.46+.71*c.b+.32*a.b);
+        vec3 shallows=mix(vec3(.001,.385,.38),vec3(.163,.83,.612),1.-smoothstep(.04,.29,depth));
+        vec3 color=mix(deep,shallows,reef);
+        color*=1.+.28*b.g+.13*micro.b;
+        color=mix(color,reflectedColor,fresnel+.08);
+        // Fresnel reflection, a broad warm sun path and tight specular glints.
+        float alignment=max(dot(normal,normalize(solar-d)),0.);
+        float shine=pow(alignment,1150.)*3.5+pow(alignment,140.)*.48+pow(alignment,27.)*.14;
+        color+=vec3(1.,.745,.405)*shine;
+        float surf=map.r+.03*b.b+.024*micro.g;
+        float edge=1.-smoothstep(.012,.084,surf);
+        float breakers=sin(surf*129.-t*2.1+c.b*7.+a.r*2.)*.5+.5;
+        float foam=smoothstep(.25,.87,edge*.64+breakers*.5+b.g*.59+micro.r*.5)*edge;
+        color=mix(color,vec3(.88,1.,.98),foam*.93);
+        color*=1.-map.b*.57;
+        float haze=1.-exp(-dist*.00094);
+        color=mix(color,vec3(.46,.715,.82),haze*haze);
         gl_FragColor=vec4(color,1.);
         #include <colorspace_fragment>
       }`,
   }))
-  water.rotation.x = -Math.PI/2
-  water.renderOrder = 2
+  water.rotation.x=-Math.PI/2
+  water.renderOrder=2
   return {
-    water,
+    water,coast,
+    dispose(){
+      coast.dispose()
+      uniforms.waves.value.dispose()
+      reflection.dispose()
+    },
     resize(width,height) {
-      const k = Math.min(.5, 540/Math.max(width,height))
-      reflection.setSize(Math.round(width*k),Math.round(height*k))
+      const k=Math.min(.42,420/Math.max(width,height))
+      reflection.setSize(Math.max(1,Math.round(width*k)),Math.max(1,Math.round(height*k)))
     },
     draw(renderer,scene,camera,time,update) {
-      uniforms.t.value = time
-      if (!update) return
-      // Reproject the previous reflection when the phone skips a reflection pass.
+      uniforms.t.value=time
+      if(!update) return
+      // Reproject the last texture between reflection passes.
       mirror.projectionMatrix.copy(camera.projectionMatrix)
       mirror.position.copy(camera.position)
-      mirror.position.y *= -1
+      mirror.position.y*=-1
       camera.getWorldDirection(look)
-      look.y *= -1
+      look.y*=-1
       mirror.up.set(0,1,0).applyQuaternion(camera.quaternion)
-      mirror.up.y *= -1
+      mirror.up.y*=-1
       mirror.lookAt(look.add(mirror.position))
       mirror.updateMatrixWorld()
-      proj.multiplyMatrices(mirror.projectionMatrix, mirror.matrixWorldInverse)
-      water.visible = false
+      proj.multiplyMatrices(mirror.projectionMatrix,mirror.matrixWorldInverse)
+      water.visible=false
       renderer.setRenderTarget(reflection)
       renderer.render(scene,mirror)
       renderer.setRenderTarget(null)
-      water.visible = true
-    }
+      water.visible=true
+    },
   }
 }

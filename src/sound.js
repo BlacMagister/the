@@ -8,7 +8,8 @@ export class Sound {
       if (this.ctx.state === 'suspended') this.ctx.resume().catch(()=>{})
       return
     }
-    const ctx = this.ctx = new AudioContext()
+    try { this.ctx = new AudioContext() } catch { return }
+    const ctx = this.ctx
     this.out = ctx.createGain()
     this.out.gain.value = .42
     this.out.connect(ctx.destination)

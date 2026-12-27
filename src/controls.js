@@ -1,4 +1,4 @@
-import { MathUtils } from 'three'
+import { MathUtils } from "three/src/math/MathUtils.js"
 
 // Each thumb owns a separate pointer, including when one slides over the other control.
 export function controls(onSteer) {

@@ -1,10 +1,28 @@
-// One atomic, project-scoped cache per build. An incomplete install leaves the old one usable.
+// Keep the entire playable Lite startup path in the HTML. A slow or blocked
+// asset, stylesheet, wasm MIME type, font or 3D bundle cannot strand the user.
 import { createHash } from 'node:crypto'
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
+
+const read = path => readFileSync('dist/'+path,'utf8')
+let page = read('index.html')
+const entry = page.match(/<script type="module"[^>]* src="\/the\/([^"]+)"><\/script>/)
+const style = page.match(/<link rel="stylesheet"[^>]* href="\/the\/([^"]+)">/)
+if (!entry || !style) throw new Error('Missing entry assets in Vite output')
+const code = read(entry[1])
+if (code.includes('</script>') || !code.includes('data:application/wasm')) {
+  throw new Error('Expected a self-contained startup module')
+}
+page = page.replace(entry[0],'').replace(style[0],()=>'<style>'+read(style[1])+'</style>')
+page = page.replace('</body>',()=>'<script type="module">'+code+'</script></body>')
+writeFileSync('dist/index.html',page)
+// A fresh navigation path, including for older cache-first service workers
+// that ignore query strings on the root page.
+writeFileSync('dist/android.html',page)
 
 const assets = readdirSync('dist', {recursive:true, withFileTypes:true})
   .filter(entry=>entry.isFile() && entry.name!=='sw.js')
   .map(entry=>(entry.parentPath+'/'+entry.name).replace(/^dist\//,''))
+  .filter(path=>![entry[1],style[1],'android.html'].includes(path))
   .sort()
 const hash = createHash('sha256')
 for (const path of assets) hash.update(path).update(readFileSync('dist/'+path))
@@ -14,27 +32,56 @@ const scope = self.registration.scope
 const prefix = 'skybound:' + scope + ':'
 const cacheName = prefix + '${version}'
 const assets = new Set(${JSON.stringify(assets)}.map(name=>new URL(name,scope).href))
+const home = scope+'index.html'
 
 self.addEventListener('install', event=>{
-  event.waitUntil(caches.open(cacheName).then(cache=>cache.addAll(
-    Array.from(assets, url=>new Request(url,{cache:'reload'}))
-  )))
+  event.waitUntil((async()=>{
+    const cache = await caches.open(cacheName)
+    await cache.add(new Request(home,{cache:'reload'}))
+    await self.skipWaiting()
+  })())
 })
 self.addEventListener('activate', event=>{
-  event.waitUntil(caches.keys().then(keys=>Promise.all(
-    keys.filter(k=>k.startsWith(prefix) && k!==cacheName).map(k=>caches.delete(k))
-  )))
+  event.waitUntil((async()=>{
+    await self.clients.claim()
+    const keys=await caches.keys()
+    await Promise.all(keys.filter(k=>k.startsWith(prefix) && k!==cacheName).map(k=>caches.delete(k)))
+  })())
+})
+// Keep optional downloads off the activation path, including on flaky 4G.
+let pending
+self.addEventListener('message',event=>{
+  if(event.data!=='save-offline') return
+  if(!pending) pending=(async()=>{
+    const cache=await caches.open(cacheName)
+    const saved=new Set((await cache.keys()).map(req=>req.url))
+    await Promise.allSettled([...assets].filter(file=>!saved.has(file)).map(file=>cache.add(file)))
+  })().finally(()=>{pending=null})
+  event.waitUntil(pending)
 })
 self.addEventListener('fetch', event=>{
   if (event.request.method!=='GET') return
   const url = new URL(event.request.url)
   url.search = ''
-  const file = url.href===scope ? scope+'index.html' : url.href
-  if (assets.has(file)) {
-    event.respondWith(caches.open(cacheName).then(async cache=>
-      (await cache.match(file)) || fetch(event.request)
-    ))
-  }
+  const file = url.href===scope || url.href===scope+'android.html' ? home : url.href
+  if (!assets.has(file)) return
+  event.respondWith((async()=>{
+    const cache=await caches.open(cacheName)
+    const stored=await cache.match(file)
+    if (file===home) {
+      try {
+        const request=fetch(event.request,{cache:'no-cache'})
+        const response=stored ? await Promise.race([request,new Promise(resolve=>setTimeout(()=>resolve(stored),1800))]) : await request
+        return response.ok || !stored ? response : stored
+      } catch {
+        return stored || Response.error()
+      }
+    }
+    if (stored) return stored
+    const response=await fetch(event.request)
+    if(response.ok) await cache.put(file,response.clone()).catch(()=>{})
+    return response
+  })())
 })
 `
 writeFileSync('dist/sw.js',worker)

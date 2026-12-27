@@ -57,7 +57,7 @@ function grid([x, z, w, d, h], seed) {
   const rand = randomSeed(13343 + seed * 5625)
   const n = Math.min(49, 12 + Math.round((w+d)*.156))
   const heights = new Float32Array((n+1)**2)
-  const steep = .27 + rand() * .31, key = seed * 7.15
+  const steep = .235 + rand() * .28, key = seed * 7.15
   const teeth = rand() * .075 + .08
   for (let row = 0, k = 0; row <= n; row++) {
     for (let col = 0; col <= n; col++,k++) {
@@ -65,7 +65,7 @@ function grid([x, z, w, d, h], seed) {
       const r = Math.hypot(a,b)
       const crag = noise(key + 4*a, b*4)
       const rough = noise(9*a, 9*b + key) * .045 + (rand()-.5) * .044
-      const slope = r + crag * teeth + noise(2*a, b*2+key)*.098 + rough
+      const slope = r + .052*noise(7*a+key,b*6.1) + crag * teeth + noise(2*a, b*2+key)*.098 + rough
       const peak = 1 - .37*r + noise(2*a+key, b*2)*.17 - .086 * crag
       const top = ease((.831 - slope) / steep) * peak
       const shore = (.92 - slope) * 22
