@@ -1,5 +1,5 @@
-// Inline the menu, flight simulation and terrain kernel. Load the 3D bundle
-// separately so the menu is interactive while assets are downloading.
+// Inline the menu and flight controls. The terrain worker and 3D renderer
+// download in parallel after the first menu paint.
 import { createHash } from 'node:crypto'
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
 
@@ -16,8 +16,8 @@ for (const file of readdirSync('dist')) {
     throw new Error(file+' imports the inlined game entry')
   }
 }
-if (code.includes('</script>') || !code.includes('data:application/wasm')) {
-  throw new Error('Expected a self-contained startup module')
+if (code.includes('</script>')) {
+  throw new Error('Unexpected script end in startup module')
 }
 page = page.replace(entry[0],'').replace(style[0],()=>'<style>'+read(style[1])+'</style>')
 page = page.replace('</body>',()=>'<script type="module">'+code+'</script></body>')
@@ -31,6 +31,11 @@ const assets = readdirSync('dist', {recursive:true, withFileTypes:true})
   .map(entry=>(entry.parentPath+'/'+entry.name).replace(/^dist\//,''))
   .filter(path=>![entry[1],style[1],'android.html'].includes(path))
   .sort()
+const workerPath=assets.find(path=>path.includes('terrain.worker-') && path.endsWith('.js'))
+if (!workerPath || !read(workerPath).includes('data:application/wasm')) {
+  throw new Error('Expected a terrain worker with embedded WASM')
+}
+const mobile=assets.filter(path=>path.startsWith('mobile/'))
 const hash = createHash('sha256')
 for (const path of assets) hash.update(path).update(readFileSync('dist/'+path))
 const version = hash.digest('hex').slice(0,16)
@@ -39,6 +44,7 @@ const scope = self.registration.scope
 const prefix = 'skybound:' + scope + ':'
 const cacheName = prefix + '${version}'
 const assets = new Set(${JSON.stringify(assets)}.map(name=>new URL(name,scope).href))
+const originals = new Set(${JSON.stringify(mobile.map(path=>path.slice(7)))}.map(name=>scope+name))
 const home = scope+'index.html'
 
 self.addEventListener('install', event=>{
@@ -58,11 +64,12 @@ self.addEventListener('activate', event=>{
 // Cache the complete 3D game without blocking worker activation.
 let pending
 self.addEventListener('message',event=>{
-  if(event.data!=='save-offline') return
+  if(event.data?.type!=='save-offline') return
   if(!pending) pending=(async()=>{
     const cache=await caches.open(cacheName)
     const saved=new Set((await cache.keys()).map(req=>req.url))
-    const missing=[...assets].filter(file=>!saved.has(file))
+    const missing=[...assets].filter(file=>!saved.has(file) &&
+      (event.data.small ? !originals.has(file) : !file.startsWith(scope+'mobile/')))
     await Promise.allSettled(missing.map(file=>cache.add(file)))
   })().finally(()=>{pending=null})
   event.waitUntil(pending)

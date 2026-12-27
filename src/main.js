@@ -1,8 +1,9 @@
 import { chart } from './chart.js'
 import { Vector3 } from 'three/src/math/Vector3.js'
-import { prepareAtlas } from './native.js'
+import { graphicsProfile, frameBudget } from './performance.js'
+import { collisionCheck } from './collision.js'
+import { noise, randomSeed } from './noise.js'
 import { Flight, formatTime, gates } from './flight.js'
-import * as terrain from './islands.js'
 import { controls } from './controls.js'
 import { Sound } from './sound.js'
 
@@ -16,8 +17,8 @@ const flight = new Flight()
 const projected = new Vector3()
 const step = 1/90
 let state = 'loading', previous = '', time = 0, countIn = 0, accumulator = 0
-let lastFrame = 0, messageUntil = 0, lastCount = 0, world, navigation
-let steered = false, needsDraw = true
+let lastFrame = 0, messageUntil = 0, lastCount = 0, world, navigation, collides
+let steered = false, needsDraw = true, resizeTimer
 let queuedFlight = null
 const session = new AbortController()
 let best = +read('best44') || 0
@@ -99,6 +100,7 @@ function start(free) {
   // An early tap should start the countdown only after the first 3D frame.
   if (!world) {
     queuedFlight = free
+    show('cancel-load',true)
     show('loading',true)
     return
   }
@@ -141,6 +143,10 @@ function soundIcon() {
   icon('volume',sound.muted ? 'muted' : 'sound',sound.muted ? 'Aktifkan suara' : 'Matikan suara')
 }
 soundIcon()
+id('cancel-load').onclick = ()=>{
+  queuedFlight=null
+  show('loading',false)
+}
 id('race').onclick = ()=>start(false)
 id('fly').onclick = ()=>start(true)
 id('learn').onclick = ()=>screen('help')
@@ -167,7 +173,14 @@ document.addEventListener('fullscreenchange',()=>{
   icon('full',full ? 'shrink' : 'expand',full ? 'Keluar layar penuh' : 'Layar penuh')
   needsDraw = true
 })
-window.addEventListener('resize',()=>{ needsDraw = true })
+// Android's address bar can trigger several resizes in one gesture.
+window.addEventListener('resize',()=>{
+  clearTimeout(resizeTimer)
+  resizeTimer=setTimeout(()=>{
+    world?.resize()
+    needsDraw=true
+  },100)
+})
 document.addEventListener('visibilitychange',()=>{
   if (document.hidden) pause()
   sound.update(state === 'playing', flight.speed)
@@ -202,7 +215,8 @@ function updateHUD() {
   }
   label('speed', String(Math.round(flight.speed*3.6)))
   label('altitude', String(Math.round(flight.position.y)))
-  id('boost').style.setProperty('--energy',flight.charge*100+'%')
+  const energy=Math.round(flight.charge*100)+'%'
+  if (id('boost').style.getPropertyValue('--energy')!==energy) id('boost').style.setProperty('--energy',energy)
   id('boost').classList.toggle('empty',flight.locked)
   if (flight.time > 6) id('hint').hidden=true
 }
@@ -233,7 +247,7 @@ function update(dt) {
   } else if (state === 'playing') {
     accumulator += dt
     while (accumulator >= step && state === 'playing') {
-      const result = flight.step(step,input.axes,terrain.collides)
+      const result = flight.step(step,input.axes,collides)
       accumulator -= step
       if (result) event(result)
     }
@@ -244,7 +258,7 @@ function update(dt) {
 }
 function frame(now) {
   requestAnimationFrame(frame)
-  if (document.hidden || !id('loading').hidden) return
+  if (document.hidden || !id('loading').hidden || session.signal.aborted) return
   const menu = state === 'home' || state === 'help'
   const playing = state === 'playing' || state === 'ready'
   if (!needsDraw && !playing && state !== 'home') return
@@ -283,51 +297,93 @@ scene.addEventListener('webglcontextrestored',()=>{
   needsDraw = true
 })
 
+async function buildTerrain(signal) {
+  const worker=new Worker(new URL('./terrain.worker.js',import.meta.url),{type:'module'})
+  try {
+    return await new Promise((resolve,reject)=>{
+      worker.onmessage=({data})=>data.error ? reject(new Error(data.error)) : resolve(data)
+      worker.onerror=reject
+      worker.onmessageerror=reject
+      signal.addEventListener('abort',()=>reject(new Error('Loading cancelled')),{once:true})
+    })
+  } finally {
+    worker.terminate()
+  }
+}
+
 async function init() {
   screen('home')
   show('loading',false)
+  document.querySelector('.bar').hidden=false
+  show('loading-percent',true)
+  show('retry',false)
   document.body.dataset.ready='1'
   if(window.pendingMode) id(window.pendingMode).click()
+  // Paint the menu before requesting a GPU context or creating the islands.
+  await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))
   if (!window.WebAssembly) {
     return window.showLoadError('Skybound memerlukan WebAssembly. Gunakan browser yang mendukung WebAssembly.')
   }
-  const small=(navigator.deviceMemory||6)<=4 || navigator.hardwareConcurrency<=4
-  const context=window.WebGL2RenderingContext && scene.getContext('webgl2',{antialias:!small,alpha:false})
-  if (!context) {
-    return window.showLoadError('WebGL 2 tidak tersedia. Aktifkan akselerasi grafis atau gunakan browser lain.')
-  }
 
-  const deadline=setTimeout(()=>{
-    window.showLoadError('Dunia 3D masih dimuat. Tunggu sebentar atau periksa koneksi internet lalu muat ulang.')
-  },30000)
+  const profile=graphicsProfile(navigator,matchMedia('(pointer: coarse)').matches)
+  let timeout
+  function progress(percent,text) {
+    label('loading-text',text)
+    label('loading-percent',percent+'%')
+    id('bar-fill').style.transform='scaleX('+percent/100+')'
+    show('retry',false)
+    clearTimeout(timeout)
+    // A slow connection may still finish. Let the pilot retry or go back.
+    timeout=setTimeout(()=>{
+      label('loading-text','Pemuatan lebih lama dari biasanya. Tunggu sebentar atau muat ulang.')
+      show('retry',true)
+    },15000)
+  }
+  const noWebGL='WebGL 2 tidak tersedia. Aktifkan akselerasi grafis atau gunakan browser lain.'
+  if (!window.WebGL2RenderingContext) return window.showLoadError(noWebGL)
   try {
-    const [atlas,{createWorld}]=await Promise.all([prepareAtlas(),import('./world.js')])
+    progress(8,'Membentuk kepulauan…')
+    const [{atlas,terrain},{createWorld}]=await Promise.all([buildTerrain(session.signal),import('./world.js')])
+    progress(15,'Menyiapkan grafis 3D…')
+    const context=scene.getContext('webgl2',{antialias:!profile.small,alpha:false})
+    if (!context) return window.showLoadError(noWebGL)
+    collides=collisionCheck(terrain)
     navigation=chart(id('mini-map'),id('map'),id('place'),atlas.coast)
-    const next=await createWorld(context,atlas,session.signal,{terrain,gates,small})
+    const next=await createWorld(context,atlas,session.signal,{
+      terrain:{...terrain,randomSeed,noise},gates,small:profile.small,budget:frameBudget(profile),progress,
+    })
     next.render(time,flight,true)
     world=next
     show('scene',true)
     show('cover',false)
     show('loading',false)
+    show('cancel-load',false)
     document.body.dataset.renderer='3d'
     lastFrame=performance.now()
-    if(queuedFlight!==null) start(queuedFlight)
+    if(queuedFlight!==null) {
+      start(queuedFlight)
+      if(document.hidden) pause()
+    }
     requestAnimationFrame(frame)
+    if (import.meta.env.PROD) cacheGame(profile.small).catch(()=>{ /* Offline storage is optional. */ })
   } catch (error) {
     console.error(error)
     session.abort()
     window.showLoadError('Dunia 3D gagal dimuat. Periksa koneksi internet dan dukungan grafis perangkat, lalu muat ulang.')
   } finally {
-    clearTimeout(deadline)
+    clearTimeout(timeout)
   }
 }
-init()
 
-if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+// Wait until the first frame. An offline install must not compete with the
+// aircraft, texture and worker requests on a cold mobile connection.
+async function cacheGame(small) {
   const worker=navigator.serviceWorker
-  const saveOffline=()=>worker.controller?.postMessage('save-offline')
+  if (!worker) return
+  const saveOffline=()=>worker.controller?.postMessage({type:'save-offline',small})
   worker.addEventListener('controllerchange',saveOffline)
-  worker.register(import.meta.env.BASE_URL+'sw.js',{updateViaCache:'none'})
-    .then(()=>worker.ready).then(saveOffline)
-    .catch(()=>{ /* Offline storage is optional. */ })
+  await worker.register(import.meta.env.BASE_URL+'sw.js',{updateViaCache:'none'})
+  await worker.ready
+  saveOffline()
 }
+init()

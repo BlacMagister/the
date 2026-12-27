@@ -10,6 +10,7 @@
   --right:max(22px,env(safe-area-inset-right));
   --bottom:max(18px,env(safe-area-inset-bottom));
   --display:"Barlow Condensed",Impact,sans-serif;
+  --panorama:url('/landing.webp');
   font-family:"Outfit Variable",sans-serif;
   color:#fff;
   background:#0b384e;
@@ -118,15 +119,21 @@ h1{
 #loading{
   z-index:10;
   display:flex;flex-direction:column;align-items:center;justify-content:center;
-  gap:14px;background:radial-gradient(ellipse at 50% 0,#167493 0%,#0a354f 80%);
-  text-align:center;
+  gap:14px;background:linear-gradient(#082f46c9,#062337f5),var(--panorama) center / cover no-repeat,#0b384e;
+  text-align:center;overflow:auto;justify-content:safe center;touch-action:pan-y;
 }
 #loading strong{font-size:clamp(46px,13vw,75px);margin-top:-12px}
 #loading-text{max-width:320px;padding:0 18px;color:#e2f3ff;font-size:15px}
 #retry{max-width:180px}
-.bar{width:145px;height:4px;border-radius:5px;background:#fff2;overflow:hidden}
-.bar::after{content:'';display:block;width:68%;height:100%;background:var(--gold);border-radius:5px;animation:load 1s ease-in-out alternate infinite}
-@keyframes load{from{transform:translateX(-60%)}to{transform:translateX(110%)}}
+.bar{width:min(62vw,265px);height:6px;border-radius:5px;background:#fff3;overflow:hidden}
+#bar-fill{height:100%;background:var(--gold);transform-origin:left;transform:scaleX(0);transition:transform .18s}
+#loading-percent{font-variant-numeric:tabular-nums;color:var(--gold);margin-top:-6px}
+#cancel-load{padding:0 16px}
+@media(max-height:380px){
+  #loading{gap:9px;padding:12px 0;--btn:44px}
+  #loading .badge{display:none}
+  #loading strong{font-size:42px;margin:0}
+}
 
 /* The flight instruments leave the approach to the next ring unobstructed. */
 #hud{
@@ -291,12 +298,13 @@ h2{font-size:clamp(35px,6.5vmin,50px);margin:6px auto 20px;text-align:center}
 
 #cover{
   position:absolute;inset:0;
-  background: url('/landing.webp') center center / 100% 100% no-repeat,
+  background: var(--panorama) center center / 100% 100% no-repeat,
     radial-gradient(ellipse at 84% 35%,#ffdeaa,transparent 40%),
     linear-gradient(#34739e,#92c2cd 43%,#006d86 66%,#023551);
 }
 @media (min-aspect-ratio:1/1){
-  #cover{background-image:url('/landing-wide.webp'),linear-gradient(#34739e,#92c2cd 38%,#006d86 63%,#023551)}
+  :root{--panorama:url('/landing-wide.webp')}
+  #cover{background-image:var(--panorama),linear-gradient(#34739e,#92c2cd 38%,#006d86 63%,#023551)}
 }
 noscript{position:absolute;z-index:6;right:var(--right);top:calc(var(--top) + 54px);padding:9px 14px;background:#092538ed;color:#fff;font-size:13px;font-weight:550;border-radius:15px;pointer-events:none}
 @media(max-width:355px){

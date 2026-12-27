@@ -2,14 +2,14 @@ import * as THREE from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 
 const base = import.meta.env.BASE_URL
-export async function loadAirframe(loader) {
+export async function loadAirframe(texture,small) {
   const [model,paint,normal,orm] = await Promise.all([
     new GLTFLoader().loadAsync(base+'aruna07.glb'),
-    ...['racer','racer-normal','racer-orm'].map(name=>loader.loadAsync(base+name+'.webp')),
+    ...['racer','racer-normal','racer-orm'].map(texture),
   ])
   for(const map of [paint,normal,orm]) {
     map.flipY=false
-    map.anisotropy=4
+    map.anisotropy=small ? 1 : 4
   }
   paint.colorSpace=THREE.SRGBColorSpace
   return {plane:model.scene,paint,normal,orm}

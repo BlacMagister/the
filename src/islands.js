@@ -1,8 +1,7 @@
 import { start, route } from './flight.js'
 import { randomSeed, noise, ease } from './noise.js'
-import { carveArch, hitsArch, seaStacks } from './karst.js'
-
-export { randomSeed, noise }
+import { carveArch, seaStacks } from './karst.js'
+import { groundAt, collisionCheck } from './collision.js'
 
 // Metres, sea level = 0. Routes and scenery share the same coordinate system.
 export const arches = [
@@ -113,23 +112,7 @@ for (const arch of arches) {
     islands.push(grid([x + Math.cos(yaw)*a*s, z - Math.sin(yaw)*a*s, 27, 38, y+20], islands.length))
   }
 }
-export function elevation(island, x, z) {
-  const {w,d,n,heights} = island
-  const a = ((x-island.x)/w + 1) * .5*n
-  const b = ((z-island.z)/d + 1) * .5*n
-  if (a < 0 || b < 0 || a >= n || b >= n) return -10
-  const ix = Math.floor(a), iz = Math.floor(b), i = ix + iz*(n+1)
-  const t = a-ix, u = b-iz
-  if (t+u < 1) return heights[i]*(1-t-u) + heights[i+1]*t + heights[i+n+1]*u
-  return heights[i+n+2]*(t+u-1) + heights[i+1]*(1-u) + heights[i+n+1]*(1-t)
-}
-export function ground(x,z) {
-  let y = 0
-  for (const p of islands) {
-    if (Math.abs(x-p.x) < p.w && Math.abs(z-p.z) < p.d) y = Math.max(y, elevation(p,x,z))
-  }
-  return y
-}
+const ground=(x,z)=>groundAt(islands,x,z)
 
 // Append after generating the original islands so their seeds never change.
 export const stacks = seaStacks([start,...route], ground)
@@ -137,9 +120,4 @@ islands.push(...stacks)
 
 export const lighthouseSite = {x:147, z:132, y:ground(147,132)-2}
 
-export function collides({x,y,z}) {
-  if (y < lighthouseSite.y + 40 && Math.hypot(x-lighthouseSite.x,z-lighthouseSite.z)<6.1) return true
-  if (ground(x,z) + 2 >= y) return true
-  for (const arch of arches) if (hitsArch(arch,x,y,z)) return true
-  return false
-}
+export const collides = collisionCheck({islands,arches,lighthouseSite})

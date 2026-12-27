@@ -19,10 +19,10 @@ const haze = /* glsl */`
     return mix(col,air,h*(.16+.84*h));
   }
 `
-function landMaterial(rock, foliage, coast, surface) {
+function landMaterial(rock, foliage, coast, surface, small) {
   for (const t of [rock, foliage, surface]) {
     t.wrapS=t.wrapT=THREE.RepeatWrapping
-    t.anisotropy=3
+    t.anisotropy=small ? 1 : 3
     t.colorSpace=t===surface ? THREE.NoColorSpace : THREE.SRGBColorSpace
   }
   return new THREE.ShaderMaterial({
@@ -93,9 +93,9 @@ function landMaterial(rock, foliage, coast, surface) {
 }
 
 // Static scenery is batched into spatial cells so the GPU can skip entire islands.
-function chunk(map, x,z) {
+function chunk(map, x,z,small) {
   const id=Math.floor(x/240)+32*Math.floor(z/240)
-  if(!map.has(id)) map.set(id,{ rocks:[], distant:[], leaves:[], colors:[] })
+  if(!map.has(id)) map.set(id,{ rocks:[], distant:[], leaves:[], colors:[], small })
   return map.get(id)
 }
 function geometry(positions, indices, occlusion) {
@@ -110,11 +110,11 @@ function geometry(positions, indices, occlusion) {
 // Shaded leaf clusters are baked onto an atlas. One pair of triangles per crown.
 function tree(rand,cell,x,y,z,r) {
   const value=.46+rand()*.75, h=(.79+rand()*.52)*r, id=y<8 && rand()<.36 ? 3 : Math.floor(rand()*3)
-  // Vertex xyz stores the center, and uv.w stores the atlas column and brightness.
-  for(const k of [0,1,2,2,1,3]){
-    cell.leaves.push(x,id===3 ? y+.72*h : y,z)
-    cell.colors.push(k%2 ? r : -r,k>1 ? h : -h,id,value)
-  }
+  // Keep the palms and large crowns, skip undergrowth hidden beneath them.
+  if(cell.small && id!==3 && r<3.3) return
+  // A single quad is reused by the entire grove. Store each crown once.
+  cell.leaves.push(x,id===3 ? y+.72*h : y,z)
+  cell.colors.push(r,h,id,value)
 }
 function islandGeometry(p, cell, rand, noise, step=1) {
   const {x,z,n,w,d,heights}=p
@@ -127,7 +127,8 @@ function islandGeometry(p, cell, rand, noise, step=1) {
     positions.push(px,h,pz)
     const relief = h-(heights[k+1]+heights[k-1]+heights[k+n+1]+heights[k-n-1])*.25
     let ao=.8+THREE.MathUtils.clamp((relief || 0)*.062,-.39,.25)
-    if (i<n && j<n && (step>1 || Math.max(h,heights[k+1],heights[k+n+1],heights[k+n+2])>-.4)) {
+    const right=Math.min(step,n-i), down=Math.min(step,n-j)*(n+1)
+    if (right && down && Math.max(h,heights[k+right],heights[k+down],heights[k+down+right])>-.4) {
       const a=row*(count+1)+col
       indices.push(a,a+count+1,a+1,a+1,a+count+1,a+count+2)
       if(step===1 && h>2.8 && h<168 && Math.abs(relief)<5.2 && rand()<.65+noise(px*.071,pz*.071)*.38) {
@@ -177,7 +178,7 @@ export function archGeometry({x,z,yaw,sections},step=1,plant) {
   return geometry(positions,indices,shade)
 }
 
-function mountainRange(scene,noise) {
+function mountainRange(scene,noise,small) {
   const material = new THREE.ShaderMaterial({
     uniforms:{solar:{ value:sun }},
     vertexShader:`
@@ -198,15 +199,16 @@ function mountainRange(scene,noise) {
       }`,
     side:THREE.DoubleSide,
   })
+  const segments=small ? 256 : 512
   for (let layer=0; layer<2; layer++) {
     const pts=[],indices=[]
-    for(let i=0; i<=512; i++) {
-      const t=tau*i/512, a=Math.cos(t), b=Math.sin(t)
+    for(let i=0; i<=segments; i++) {
+      const t=tau*i/segments, a=Math.cos(t), b=Math.sin(t)
       const h=(255+layer*85+175*noise(a*7,b*7)+63*noise(a*21,b*21)+46*noise(a*75,b*75))
       for(let j=0; j<=6; j++){
         const r=2280+layer*460+j*64+62*noise(a*27+j,b*27)
         pts.push(a*r,j*(h+44*noise(a*26,j+b*26))/6-20,b*r-510)
-        if(i<512 && j<6){
+        if(i<segments && j<6){
           const k=i*7+j
           indices.push(k,k+7,k+1,k+7,k+8,k+1)
         }
@@ -220,25 +222,31 @@ function mountainRange(scene,noise) {
   }
 }
 
-export function landscape(scene, rock, foliage, coast, leaves, data, surface) {
+// Yield between chunks so loading progress, back and touch events can run.
+export function nextTask() {
+  return globalThis.scheduler?.yield?.() ?? new Promise(resolve=>setTimeout(resolve,0))
+}
+
+export async function landscape(scene, rock, foliage, coast, leaves, data, surface, small, progress) {
   const {islands, arches, lighthouseSite, randomSeed, noise}=data
   const rand=randomSeed(7532)
-  const terrain=landMaterial(rock,foliage,coast,surface)
+  const terrain=landMaterial(rock,foliage,coast,surface,small)
   leaves.colorSpace=THREE.SRGBColorSpace
-  leaves.anisotropy=2
+  leaves.anisotropy=small ? 1 : 2
   const plants=new THREE.ShaderMaterial({
     uniforms:{ solar:{value:sun}, atlas:{value:leaves}, coastTransform:{value:coast.userData.transform}, shore:{value:coast} },
     vertexShader:`
       varying vec2 tex;
       varying float tint;
       varying vec3 world;
+      attribute vec3 anchor;
       attribute vec4 leaf;
       void main(){
-        world=position;
-        tex=vec2((step(0.,leaf.x)+leaf.z)*.25,step(0.,leaf.y));
+        world=anchor;
+        tex=vec2((uv.x+leaf.z)*.25,uv.y);
         tint=leaf.w;
-        vec4 center=modelViewMatrix*vec4(position,1.);
-        center.xy+=leaf.xy;
+        vec4 center=modelViewMatrix*vec4(anchor,1.);
+        center.xy+=position.xy*leaf.xy;
         gl_Position=projectionMatrix*center;
       }`,
     fragmentShader:`
@@ -257,19 +265,26 @@ export function landscape(scene, rock, foliage, coast, leaves, data, surface) {
       }`,
   })
   const cells=new Map()
-  for (const p of islands) {
-    const cell=chunk(cells,p.x,p.z)
+  let since=performance.now()
+  for (const [i,p] of islands.entries()) {
+    const cell=chunk(cells,p.x,p.z,small)
     cell.rocks.push(islandGeometry(p,cell,rand,noise))
-    cell.distant.push(islandGeometry(p,cell,rand,noise,3))
+    cell.distant.push(islandGeometry(p,cell,rand,noise,small ? 4 : 3))
+    if(performance.now()-since>9) {
+      progress(59+Math.floor(19*i/islands.length),'Membentuk tebing dan pantai…')
+      await nextTask()
+      since=performance.now()
+    }
   }
   for(const arch of arches) {
-    const cell=chunk(cells,arch.x,arch.z)
+    const cell=chunk(cells,arch.x,arch.z,small)
     cell.rocks.push(archGeometry(arch,1,(x,y,z)=>{
       if(rand()<.28) tree(rand,cell,x,y,z,rand()*3.2+1.6)
     }))
     cell.distant.push(archGeometry(arch,2))
   }
   const sectors=[]
+  const quad=new THREE.PlaneGeometry(2,2)
   for(const cell of cells.values()){
     const near=mergeGeometries(cell.rocks)
     const far=mergeGeometries(cell.distant)
@@ -277,22 +292,34 @@ export function landscape(scene, rock, foliage, coast, leaves, data, surface) {
     far.computeBoundingSphere()
     const mesh=new THREE.Mesh(near,terrain)
     scene.add(mesh)
-    const g=new THREE.BufferGeometry()
-    g.setAttribute('position',new THREE.Float32BufferAttribute(cell.leaves,3))
-    g.setAttribute('leaf',new THREE.Float32BufferAttribute(cell.colors,4))
-    g.computeBoundingSphere()
+    const g=new THREE.InstancedBufferGeometry()
+    g.setIndex(quad.index)
+    g.setAttribute('position',quad.attributes.position)
+    g.setAttribute('uv',quad.attributes.uv)
+    g.setAttribute('anchor',new THREE.InstancedBufferAttribute(new Float32Array(cell.leaves),3))
+    g.setAttribute('leaf',new THREE.InstancedBufferAttribute(new Float32Array(cell.colors),4))
+    g.instanceCount=cell.leaves.length/3
+    // Include the crown extents rather than culling at the unit quad's origin.
+    g.boundingSphere=near.boundingSphere.clone()
+    g.boundingSphere.radius+=16
     const grove=new THREE.Mesh(g,plants)
     sectors.push({mesh,grove,near,far})
     scene.add(grove)
+    cell.rocks=cell.distant=cell.leaves=cell.colors=null
+    if(performance.now()-since>9) {
+      progress(78+Math.floor(10*sectors.length/cells.size),'Menata pepohonan…')
+      await nextTask()
+      since=performance.now()
+    }
   }
-  mountainRange(scene,noise)
+  mountainRange(scene,noise,small)
   const beacon=lighthouse(scene,lighthouseSite)
   const flock=birds(scene,rand)
   return function animate(camera,time,mirror,quality) {
     for(const {mesh,grove,near,far} of sectors){
       const sphere=near.boundingSphere
       const range=sphere.center.distanceTo(camera.position)-sphere.radius
-      mesh.visible=range<(mirror ? 745:1480)
+      mesh.visible=range<(mirror ? 745 : 930+550*quality)
       mesh.geometry=range<(mirror ? 82 : 405*quality) ? near : far
       grove.visible=range<(mirror ? 80:421*quality)
     }

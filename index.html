@@ -111,8 +111,10 @@
       <svg class="badge" viewBox="0 0 172 40"><use href="#wings"/></svg>
       <strong>Skybound</strong>
       <span id="loading-text" role="status">Menyiapkan dunia 3D…</span>
-      <div class="bar"></div>
+      <div class="bar"><div id="bar-fill"></div></div>
+      <b id="loading-percent">0%</b>
       <button class="action gold" id="retry" hidden>Muat ulang</button>
+      <button class="help" id="cancel-load" hidden>Kembali ke menu</button>
     </section>
     <noscript>Aktifkan JavaScript untuk menerbangkan pesawat.</noscript>
     <script>
@@ -121,6 +123,8 @@
       window.showLoadError = function (message) {
         document.getElementById('loading').hidden = false
         document.querySelector('.bar').hidden = true
+        document.getElementById('loading-percent').hidden = true
+        document.getElementById('cancel-load').hidden = true
         document.getElementById('loading-text').textContent = message
         document.getElementById('retry').hidden = false
       }

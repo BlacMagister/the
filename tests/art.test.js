@@ -23,7 +23,10 @@ test('Blender export has UVs and independent moving surfaces with hinge origins'
   assert.deepEqual(nodes.Blade.translation,nodes.BladeTips.translation)
   for(const name of ['racer','racer-orm','racer-normal','limestone','strata','cirrus','scrub','crown']){
     const webp=await asset(name+'.webp')
+    const mobile=await asset('mobile/'+name+'.webp')
     assert.equal(webp.toString('utf8',8,12),'WEBP')
+    assert.equal(mobile.toString('utf8',8,12),'WEBP')
+    assert.ok(mobile.length<webp.length,name)
   }
 })
 

@@ -68,22 +68,24 @@ function data(bytes,n,repeat=false) {
   return texture
 }
 
-export function ocean(atlas) {
+export function ocean(atlas,small) {
   const coast=data(atlas.coast,atlas.coastSize)
   coast.userData.transform=new THREE.Vector3(...atlas.coastTransform)
-  const reflection=new THREE.WebGLRenderTarget(320,180)
+  const reflection=small ? null : new THREE.WebGLRenderTarget(320,180)
   const mirror=new THREE.PerspectiveCamera()
   const look=new THREE.Vector3()
   const proj=new THREE.Matrix4()
   const uniforms={
     coastTransform:{value:coast.userData.transform},
     solar:{value:sun}, waves:{value:data(atlas.waves,256,true)}, coast:{value:coast},
-    reflected:{value:reflection.texture}, mirrorProjection:{value:proj}, t:{value:0},
+    reflected:{value:reflection?.texture ?? null}, mirrorProjection:{value:proj}, t:{value:0},
   }
   // A camera-centred grid with dense vertices nearby and long cells at the horizon.
-  const grid=new THREE.PlaneGeometry(2,2,68,68)
+  const divisions=small ? 40 : 68
+  const grid=new THREE.PlaneGeometry(2,2,divisions,divisions)
   const water=new THREE.Mesh(grid,new THREE.ShaderMaterial({
     uniforms,
+    defines:small ? {MOBILE_SEA:1} : {},
     vertexShader:`
       varying vec3 world;
       varying vec4 reflectedUv;
@@ -125,8 +127,14 @@ export function ocean(atlas) {
         vec3 normal=normalize(vec3(tilt.x,1.,tilt.y));
         float grazing=clamp(1.+dot(d,normal),0.,1.);
         float fresnel=.055+.86*grazing*grazing*grazing*grazing;
-        vec2 uv=reflectedUv.xy/reflectedUv.w*.5+.5+tilt*vec2(.16,.27);
-        vec3 reflectedColor=texture2D(reflected,clamp(uv,.002,.998)).rgb;
+        #ifdef MOBILE_SEA
+          // Approximate sky reflection without rendering the islands twice.
+          vec3 reflectedColor=mix(vec3(.08,.29,.5),vec3(.56,.78,.88),grazing);
+          reflectedColor+=vec3(.56,.33,.12)*pow(max(0.,dot(reflect(d,normal),solar)),14.);
+        #else
+          vec2 uv=reflectedUv.xy/reflectedUv.w*.5+.5+tilt*vec2(.16,.27);
+          vec3 reflectedColor=texture2D(reflected,clamp(uv,.002,.998)).rgb;
+        #endif
         float depth=clamp(map.r+.25*c.b+.093*a.b,0.,1.);
         float reef=1.-smoothstep(.03,.67,depth);
         vec3 deep=mix(vec3(.001,.053,.127),vec3(.001,.203,.266),.46+.71*c.b+.32*a.b);
@@ -160,9 +168,10 @@ export function ocean(atlas) {
     dispose(){
       coast.dispose()
       uniforms.waves.value.dispose()
-      reflection.dispose()
+      reflection?.dispose()
     },
     resize(width,height) {
+      if(!reflection) return
       const k=Math.min(.42,420/Math.max(width,height))
       reflection.setSize(Math.max(1,Math.round(width*k)),Math.max(1,Math.round(height*k)))
     },

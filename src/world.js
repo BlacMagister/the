@@ -1,7 +1,7 @@
 import { flightEffects } from './effects.js'
 import * as THREE from 'three'
 import { makePlane, loadAirframe } from './plane.js'
-import { landscape } from './land.js'
+import { landscape, nextTask } from './land.js'
 import { ocean, skyDome } from './sea.js'
 
 function ringCourse(scene,gates) {
@@ -50,17 +50,24 @@ const axis=new THREE.Vector3(0,0,1)
 const vertex=new THREE.Vector3()
 const orbit=new THREE.Euler()
 
-export async function createWorld(context,atlas,signal,{terrain:landData,gates,small}) {
+export async function createWorld(context,atlas,signal,{terrain:landData,gates,small,budget,progress}) {
   const canvas=context.canvas
-  const loader=new THREE.TextureLoader()
+  const loader=new THREE.TextureLoader().setPath(import.meta.env.BASE_URL+(small?'mobile/':''))
+  let loaded=0
+  progress(18,'Memuat pesawat dan tekstur…')
+  async function texture(name) {
+    const map=await loader.loadAsync(name+'.webp')
+    if(!signal.aborted) progress(18+5*++loaded,'Memuat pesawat dan tekstur…')
+    return map
+  }
   const [model,sky,rock,foliage,leaves,surface]=await Promise.all([
-    loadAirframe(loader),
-    ...['cirrus','limestone','scrub','crown','strata'].map(name=>loader.loadAsync(import.meta.env.BASE_URL+name+'.webp')),
+    loadAirframe(texture,small),
+    ...['cirrus','limestone','scrub','crown','strata'].map(texture),
   ])
   if (context.isContextLost()) throw new Error('WebGL 2 context lost during loading')
   const renderer=new THREE.WebGLRenderer({canvas,context,alpha:false})
   renderer.debug.onShaderError=()=>{ throw new Error('Shader unsupported') }
-  renderer.shadowMap.enabled=true
+  renderer.shadowMap.enabled=!small
   renderer.shadowMap.type=THREE.PCFShadowMap
   const scene=new THREE.Scene()
   const camera=new THREE.PerspectiveCamera(53,1,.35,4800)
@@ -77,9 +84,9 @@ export async function createWorld(context,atlas,signal,{terrain:landData,gates,s
   const envMap=new THREE.CanvasTexture(env)
   envMap.mapping=THREE.EquirectangularReflectionMapping
   envMap.colorSpace=THREE.SRGBColorSpace
-  const sea=ocean(atlas)
+  const sea=ocean(atlas,small)
   scene.add(sea.water)
-  const terrain=landscape(scene,rock,foliage,sea.coast,leaves,landData,surface)
+  const terrain=await landscape(scene,rock,foliage,sea.coast,leaves,landData,surface,small,progress)
   const course=ringCourse(scene,gates)
   const aircraft=makePlane(envMap,model)
   const {plane}=aircraft
@@ -88,27 +95,24 @@ export async function createWorld(context,atlas,signal,{terrain:landData,gates,s
   const fill=new THREE.HemisphereLight(0xfff8ea,0x87caf7,1.74)
   const key=new THREE.DirectionalLight(0xffe4bc,2.44)
   const edge=new THREE.DirectionalLight(0xffddac,1.88)
-  key.castShadow=true
-  key.shadow.mapSize.setScalar(small ? 256 : 512)
+  key.castShadow=!small
+  key.shadow.mapSize.setScalar(512)
   Object.assign(key.shadow.camera,{left:-6,right:6,top:6,bottom:-6,near:1,far:35})
   key.shadow.normalBias=.016
   key.shadow.bias=-.0004
   scene.add(fill,key,edge,key.target,edge.target)
   edge.position.set(4,5,-10)
-  let frame=0, scale=1, detail=1, samples=0, accumulated=0
-  function resize(){
-    const w=window.innerWidth,h=window.innerHeight
+  let frame=0, resizePending=true
+  function updateSize(){
+    const w=Math.max(1,window.innerWidth),h=Math.max(1,window.innerHeight)
     camera.aspect=w/h
-    const target=Math.sqrt((small ? 740000 : 1410000)/(w*h))
-    const ratio=Math.min(window.devicePixelRatio || 1,2.5*scale,target*scale)
-    renderer.setSize(Math.max(1,Math.round(w*ratio)),Math.max(1,Math.round(h*ratio)),false)
-    sea.resize(w*ratio,h*ratio)
+    const [width,height]=budget.size(w,h,window.devicePixelRatio || 1)
+    if(canvas.width!==width || canvas.height!==height) renderer.setSize(width,height,false)
+    sea.resize(width,height)
     frame=0
+    resizePending=false
   }
-  resize()
-  window.addEventListener('resize',resize)
   signal.addEventListener('abort',()=>{
-    window.removeEventListener('resize',resize)
     const materials=new Set()
     scene.traverse(obj=>{
       if(!obj.isMesh && !obj.isPoints) return
@@ -125,6 +129,18 @@ export async function createWorld(context,atlas,signal,{terrain:landData,gates,s
     key.shadow.dispose()
     renderer.dispose()
   },{once:true})
+
+  progress(90,'Menyiapkan pencahayaan…')
+  await nextTask()
+  if (renderer.extensions.has('KHR_parallel_shader_compile')) await renderer.compileAsync(scene,camera)
+  else renderer.compile(scene,camera)
+  // Upload decoded maps before the countdown rather than on the first turn.
+  progress(95,'Menyiapkan penerbangan…')
+  for(const map of [sky,rock,foliage,leaves,surface,model.paint,model.normal,model.orm,sea.coast]){
+    renderer.initTexture(map)
+    await nextTask()
+  }
+  if(context.isContextLost()) throw new Error('WebGL 2 context lost during loading')
 
   function title(time) {
     const ar=camera.aspect, portrait=ar<=1
@@ -155,6 +171,8 @@ export async function createWorld(context,atlas,signal,{terrain:landData,gates,s
     camera.rotation.set(flight.pitch*.69-.10-.09*turn,yaw,flight.roll*.108,'YXZ')
   }
   function render(time,flight,menu,countIn=0) {
+    // Resizing clears the canvas. Do it only when about to draw a new frame.
+    if(resizePending) updateSize()
     if(menu) title(time)
     else chase(flight,time,countIn)
     camera.updateProjectionMatrix()
@@ -164,8 +182,8 @@ export async function createWorld(context,atlas,signal,{terrain:landData,gates,s
     aircraft.animate(time,flight,menu,canvas.height)
     dome.material.uniforms.t.value=time
     course(flight.count,time,!menu && !flight.free)
-    const quality=detail*(small ? .81 : 1.)
-    const reflect=frame%(quality<.8 ? 5 : 3)===0 || countIn>.65
+    const quality=budget.detail
+    const reflect=!small && (frame%(quality<.8 ? 5 : 3)===0 || countIn>.65)
     if(reflect) {
       terrain(camera,time,true,quality)
       plane.visible=false
@@ -180,18 +198,8 @@ export async function createWorld(context,atlas,signal,{terrain:landData,gates,s
     renderer.render(scene,camera)
     frame++
   }
-  // Reduce pixel cost during play on slower GPUs. DOM controls stay at native resolution.
   function adapt(dt) {
-    accumulated += Math.min(.15,dt)
-    if (++samples < 30 && accumulated<.75) return
-    const fps=samples/accumulated
-    const previous=scale
-    if (fps<34 && detail>.6) detail=Math.max(.6,detail-.2)
-    else if (fps<26) scale=Math.max(.84,scale-.08)
-    if (fps>51 && scale<1) scale=Math.min(1,scale+.04)
-    else if (fps>54 && detail<1) detail=Math.min(1,detail+.08)
-    if (previous!==scale) resize()
-    samples=accumulated=0
+    if (budget.sample(dt)) resizePending=true
   }
-  return {render,camera,adapt,resize,renderer}
+  return {render,camera,adapt,resize(){resizePending=true},renderer}
 }
