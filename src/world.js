@@ -50,16 +50,14 @@ const axis=new THREE.Vector3(0,0,1)
 const vertex=new THREE.Vector3()
 const orbit=new THREE.Euler()
 
-export async function createWorld(canvas,atlas,signal,worldData) {
+export async function createWorld(context,atlas,signal,{terrain:landData,gates,small}) {
+  const canvas=context.canvas
   const loader=new THREE.TextureLoader()
   const [model,sky,rock,foliage,leaves,surface]=await Promise.all([
     loadAirframe(loader),
     ...['cirrus','limestone','scrub','crown','strata'].map(name=>loader.loadAsync(import.meta.env.BASE_URL+name+'.webp')),
   ])
-  if(signal.aborted) return
-  const small=(navigator.deviceMemory||6)<=4 || navigator.hardwareConcurrency<=4
-  const context=canvas.getContext('webgl2',{antialias:!small,alpha:false,powerPreference:'default'})
-  if (!context || context.isContextLost()) throw new Error('WebGL 2 context unavailable')
+  if (context.isContextLost()) throw new Error('WebGL 2 context lost during loading')
   const renderer=new THREE.WebGLRenderer({canvas,context,alpha:false})
   renderer.debug.onShaderError=()=>{ throw new Error('Shader unsupported') }
   renderer.shadowMap.enabled=true
@@ -81,12 +79,12 @@ export async function createWorld(canvas,atlas,signal,worldData) {
   envMap.colorSpace=THREE.SRGBColorSpace
   const sea=ocean(atlas)
   scene.add(sea.water)
-  const terrain=landscape(scene,rock,foliage,sea.coast,leaves,worldData.terrain,surface)
-  const course=ringCourse(scene,worldData.gates)
+  const terrain=landscape(scene,rock,foliage,sea.coast,leaves,landData,surface)
+  const course=ringCourse(scene,gates)
   const aircraft=makePlane(envMap,model)
   const {plane}=aircraft
   scene.add(plane)
-  const effects=flightEffects(scene,plane,worldData.terrain.randomSeed(205),small)
+  const effects=flightEffects(scene,plane,landData.randomSeed(205),small)
   const fill=new THREE.HemisphereLight(0xfff8ea,0x87caf7,1.74)
   const key=new THREE.DirectionalLight(0xffe4bc,2.44)
   const edge=new THREE.DirectionalLight(0xffddac,1.88)

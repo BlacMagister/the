@@ -1,10 +1,17 @@
+import { start, route } from './flight.js'
+import { randomSeed, noise, ease } from './noise.js'
+import { carveArch, hitsArch, seaStacks } from './karst.js'
+
+export { randomSeed, noise }
+
 // Metres, sea level = 0. Routes and scenery share the same coordinate system.
 export const arches = [
   { x:126, z:-330, y:67, a:53, b:36, yaw:0.04 },
   { x:408, z:-770, y:72, a:55, b:41, yaw:-.49 },
   { x:-510, z:884, y:76, a:59, b:38, yaw:1.15 },
   { x:-1169, z:-407, y:78, a:60, b:39, yaw:-.70 },
-]
+].map(carveArch)
+
 const terrain = [
   // Entrance to the lagoon
   [-167, 139, 79, 91, 86], [-103, 32, 47, 66, 48], [-218, 12, 116, 118, 177],
@@ -54,26 +61,6 @@ const terrain = [
   [-1126,-1694,146,93,146],[-903,-1712,80,112,190],[-666,-1740,127,112,133],
   [-461,-1584,118,105,170],
 ]
-export function randomSeed(seed) {
-  return () => {
-    seed = Math.imul(seed, 1664525) + 1013904223 | 0
-    return (seed >>> 0) / 4294967296
-  }
-}
-const rnd = randomSeed(444)
-const field = Float32Array.from({ length: 65536 }, () => rnd() * 2 - 1)
-const at = (a,b) => field[(a & 255) + ((b & 255) << 8)]
-export function noise(x,z) {
-  const a = Math.floor(x), b = Math.floor(z)
-  let t = x - a, u = z - b
-  t *= t * (3 - 2 * t)
-  u *= u * (3 - 2 * u)
-  return (at(a,b) * (1-t) + at(a+1,b) * t) * (1-u) + (at(a,b+1) * (1-t) + at(a+1,b+1) * t) * u
-}
-function ease(x) {
-  x = Math.min(1, Math.max(0, x))
-  return x * x * (3 - 2 * x)
-}
 
 // Outer reefs are deterministic. Keep an open sea lane between each cluster.
 const reef = randomSeed(7313)
@@ -144,18 +131,15 @@ export function ground(x,z) {
   return y
 }
 
+// Append after generating the original islands so their seeds never change.
+export const stacks = seaStacks([start,...route], ground)
+islands.push(...stacks)
+
 export const lighthouseSite = {x:147, z:132, y:ground(147,132)-2}
 
 export function collides({x,y,z}) {
   if (y < lighthouseSite.y + 40 && Math.hypot(x-lighthouseSite.x,z-lighthouseSite.z)<6.1) return true
   if (ground(x,z) + 2 >= y) return true
-  for (const arch of arches) {
-    const a = Math.cos(arch.yaw), b = Math.sin(arch.yaw)
-    const lateral = Math.abs((x-arch.x)*a - (z-arch.z)*b)
-    const depth = (x-arch.x)*b + (z-arch.z)*a
-    if (lateral > arch.a || Math.abs(depth) > 16) continue
-    const height = arch.y - arch.b * (1-Math.sqrt(1-(lateral/arch.a)**2))
-    if (Math.abs(y-height) < 11) return true
-  }
+  for (const arch of arches) if (hitsArch(arch,x,y,z)) return true
   return false
 }

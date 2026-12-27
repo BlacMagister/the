@@ -1,5 +1,5 @@
-// Keep the entire playable Lite startup path in the HTML. A slow or blocked
-// asset, stylesheet, wasm MIME type, font or 3D bundle cannot strand the user.
+// Inline the menu, flight simulation and terrain kernel. Load the 3D bundle
+// separately so the menu is interactive while assets are downloading.
 import { createHash } from 'node:crypto'
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
 
@@ -55,20 +55,17 @@ self.addEventListener('activate', event=>{
     await Promise.all(keys.filter(k=>k.startsWith(prefix) && k!==cacheName).map(k=>caches.delete(k)))
   })())
 })
-// Keep optional downloads off the activation path, including on flaky 4G.
-const pending=new Map()
-const core=new Set(['angles.webp','clouds.webp','landing.webp','landing-wide.webp','index.html','icon-192.png','icon-512.png','manifest.webmanifest','icon.svg'])
+// Cache the complete 3D game without blocking worker activation.
+let pending
 self.addEventListener('message',event=>{
-  const mode=event.data
-  if(mode!=='save-offline' && mode!=='save-lite') return
-  if(!pending.has(mode)) pending.set(mode,(async()=>{
+  if(event.data!=='save-offline') return
+  if(!pending) pending=(async()=>{
     const cache=await caches.open(cacheName)
     const saved=new Set((await cache.keys()).map(req=>req.url))
-    const missing=[...assets].filter(file=>!saved.has(file) && (mode==='save-offline'
-      || core.has(file.slice(scope.length)) || file.endsWith('.woff2')))
+    const missing=[...assets].filter(file=>!saved.has(file))
     await Promise.allSettled(missing.map(file=>cache.add(file)))
-  })().finally(()=>pending.delete(mode)))
-  event.waitUntil(pending.get(mode))
+  })().finally(()=>{pending=null})
+  event.waitUntil(pending)
 })
 self.addEventListener('fetch', event=>{
   if (event.request.method!=='GET') return

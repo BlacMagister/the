@@ -21,7 +21,7 @@ test('Blender export has UVs and independent moving surfaces with hinge origins'
   }
   assert.equal(nodes.AileronL.translation[0],-nodes.AileronR.translation[0])
   assert.deepEqual(nodes.Blade.translation,nodes.BladeTips.translation)
-  for(const name of ['racer','racer-orm','racer-normal','limestone','strata','angles']){
+  for(const name of ['racer','racer-orm','racer-normal','limestone','strata','cirrus','scrub','crown']){
     const webp=await asset(name+'.webp')
     assert.equal(webp.toString('utf8',8,12),'WEBP')
   }

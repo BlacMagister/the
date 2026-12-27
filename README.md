@@ -1,17 +1,17 @@
 # Skybound · Kepulauan Aruna
 
-[Mainkan di Android](https://blacmagister.github.io/the/android.html) · [Langsung ke mode Lite](https://blacmagister.github.io/the/android.html?mode=ringan)
+[Mainkan di Android](https://blacmagister.github.io/the/android.html)
 
 Game penerbangan untuk browser Android. Kamu bisa bermain dalam posisi tegak atau mendatar. Ketuk ikon layar penuh di menu utama untuk menyembunyikan bilah alamat.
 
-Menu langsung bisa digunakan sambil menunggu grafis 3D. Jika WebGL 2 tidak tersedia, tekstur gagal dimuat, atau 3D belum siap saat hitung mundur selesai, game menggunakan mode Lite. Untuk tampilan paling tajam, tunggu indikator **3D** muncul sebelum mulai terbang. Ketuk **3D** di menu untuk beralih ke **Lite** atau ketuk **Lite** untuk mencoba 3D. Jika WebGL terputus saat terbang, kamu bisa melanjutkan permainan di Lite tanpa kehilangan progres.
+Skybound memerlukan **WebGL 2** dan **WebAssembly**. Kamu bisa memilih penerbangan saat dunia 3D masih dimuat. Hitung mundur dimulai setelah grafis siap. Jika WebGL terputus saat terbang, game akan dijeda. Setelah grafis pulih, ketuk **Lanjutkan** untuk meneruskan penerbangan. Memuat ulang halaman akan mengakhiri penerbangan yang sedang berlangsung.
 
 - **Kejar Waktu** — Terbang melalui 44 cincin emas secara berurutan di rute sepanjang 8,65 km. Menabrak atau melewatkan cincin menambah 3 detik dan mengembalikan pesawat ke checkpoint terakhir.
 - **Terbang Bebas** — Jelajahi delapan kawasan seluas 15,2 km², dari atol hingga kawah gunung. Ketuk peta kecil untuk menjeda permainan dan melihat peta penuh. Bagian atas peta menghadap utara.
 
 Pesawat maju otomatis. Geser jempol kiri untuk naik, turun, atau berbelok. Lepaskan untuk kembali mendatar. Tahan **Boost** dengan jempol kanan untuk mempercepat. Energi terisi saat boost dilepas atau saat melewati cincin.
 
-Waktu terbaik, pilihan grafis, dan pilihan suara tersimpan di browser perangkat. Rekor lintasan 44 cincin disimpan terpisah dari rekor lama 22 cincin. Setelah aset tersimpan di cache, game bisa dibuka kembali secara offline. Mode Lite hanya menyimpan aset dasar. Untuk menerbangkan pesawat 3D secara offline, muat mode 3D terlebih dahulu saat terhubung dengan internet. Jika data situs dihapus, buka lagi dengan koneksi internet.
+Waktu terbaik dan pilihan suara tersimpan di browser perangkat. Rekor lintasan 44 cincin disimpan terpisah dari rekor lama 22 cincin. Untuk bermain offline, buka game saat terhubung dengan internet dan tunggu sampai semua aset 3D tersimpan di cache. Jika data situs dihapus, buka lagi dengan koneksi internet.
 
 ## Pengembangan
 
@@ -27,9 +27,15 @@ Buka [server pengembangan](http://localhost:3000/the/). Untuk menguji versi prod
 
 GitHub Actions menguji proyek, membuat direktori `dist/` dengan Vite dan menerbitkannya ke GitHub Pages setiap kali branch `main` diperbarui. Jalur dasar situs adalah `/the/`.
 
+## Geometri prosedural
+
+`src/karst.js` membentuk gugusan pilar kapur di sepanjang lintasan. Setiap gugusan punya arah, tinggi, dan pola erosi yang ditentukan oleh seed tetap. Setiap pilar baru berjarak minimal 43 meter dari garis tengah lintasan, termasuk di tikungan. Data ketinggian pilar juga digunakan untuk tabrakan, peta, dan buih pantai.
+
+Gerbang batu di cincin 4, 16, 28, dan 37 dibentuk dari rangkaian penampang. Deteksi tabrakan mengikuti segitiga pada permukaan gerbang sehingga pesawat bisa melintas di bawah lengkungan atau terbang di atasnya. Saat gerbang masih jauh, game menggambar separuh penampang dengan separuh jumlah titik pada tiap penampang.
+
 ## Rust dan WebAssembly
 
-`rust/aruna.rs` menghitung jarak ke pantai, bayangan tebing, dan tekstur riak laut untuk kedua mode. Di Lite, Rust juga menggambar medan dan laut ke buffer piksel yang ditampilkan lewat Canvas 2D. Jika WebAssembly tidak tersedia, JavaScript menggambar versi sederhana lintasan yang sama.
+`rust/aruna.rs` menghitung jarak ke pantai, bayangan tebing, dan tekstur riak laut. Peta dan shader laut menggunakan data garis pantai yang sama.
 
 `src/aruna.wasm` disertakan dalam repositori dan disematkan dalam HTML produksi bersama kontrol dan logika permainan. Setelah mengubah kode Rust, gunakan Rust stable dengan rustup dan jalankan perintah berikut. Sertakan hasil kompilasi dalam commit yang sama.
 
@@ -50,7 +56,7 @@ npm test
 npm run build
 ```
 
-Peta warna, normal, serta kanal oklusi, kekasaran dan metalik pada `public/racer*.webp` dipakai bersama oleh Blender dan Three.js. Animasi di browser mengikuti kemudi dan tenaga mesin secara langsung. Lite menggunakan lima sudut hasil render model ini pada `public/angles.webp`.
+Peta warna, normal, serta kanal oklusi, kekasaran dan metalik pada `public/racer*.webp` dipakai bersama oleh Blender dan Three.js. Animasi di browser mengikuti kemudi dan tenaga mesin secara langsung.
 
 ## Grafik dan audio
 

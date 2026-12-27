@@ -142,24 +142,36 @@ function islandGeometry(p, cell, rand, noise, step=1) {
   return geometry(positions,indices,shade)
 }
 
-function rockArch({x,z,y,a,b,yaw}, cell,rand) {
-  const positions=[],indices=[],shade=[], rings=38, sides=17
-  for(let i=0; i<=rings; i++) {
-    const t=Math.PI*i/rings
-    const r=11+5*Math.abs(Math.cos(t))+rand()*1.2
-    for(let j=0; j<sides; j++) {
-      const u=j*tau/sides, dr=r+rand()*3.8
-      const dx=Math.cos(t)*(a+Math.cos(u)*dr)
-      const dz=Math.sin(u)*dr*1.33
-      const px=x+dx*Math.cos(yaw)+dz*Math.sin(yaw), pz=z+dz*Math.cos(yaw)-dx*Math.sin(yaw)
-      const py=y-b+Math.sin(t)*(b+Math.cos(u)*dr)
-      positions.push(px,py,pz)
-      shade.push(.75+.21*Math.cos(u)+.14*rand())
-      if(Math.cos(u)>.76 && rand()<.24) tree(rand,cell,px,py,pz,rand()*3.4+1.8)
-      if(i<rings) {
+export function archGeometry({x,z,yaw,sections},step=1,plant) {
+  const positions=[],indices=[],shade=[]
+  const c=Math.cos(yaw), s=Math.sin(yaw)
+  const sides=sections[0].points.length/step, spans=(sections.length-1)/step
+  for(let i=0;i<=spans;i++) {
+    const section=sections[i*step]
+    const dx=section.x
+    for(let j=0;j<sides;j++){
+      const p=section.points[j*step]
+      const px=x+dx*c+p.z*s, pz=z+p.z*c-dx*s
+      const up=Math.min(j,sides-j)*2/sides
+      positions.push(px,p.y,pz)
+      shade.push(.51+.48*up)
+      if(plant && up>.8) plant(px,p.y,pz)
+      if(i<spans){
+        // Use the same diagonal as the collision slice in hitsArch.
         const k=i*sides+j, next=i*sides+(j+1)%sides
         indices.push(k,k+sides,next,next,k+sides,next+sides)
       }
+    }
+  }
+  // Close the two ends where the span joins the karst pillars.
+  for(const i of [0,spans]){
+    const k=i*sides, mid=positions.length/3
+    for(let j=0;j<3;j++) positions.push((positions[k*3+j]+positions[(k+sides/2)*3+j])*.5)
+    shade.push(.68)
+    for(let j=0;j<sides;j++){
+      const a=k+j, b=k+(j+1)%sides
+      if(i===0) indices.push(mid,a,b)
+      else indices.push(mid,b,a)
     }
   }
   return geometry(positions,indices,shade)
@@ -252,9 +264,10 @@ export function landscape(scene, rock, foliage, coast, leaves, data, surface) {
   }
   for(const arch of arches) {
     const cell=chunk(cells,arch.x,arch.z)
-    const g=rockArch(arch,cell,rand)
-    cell.rocks.push(g)
-    cell.distant.push(g)
+    cell.rocks.push(archGeometry(arch,1,(x,y,z)=>{
+      if(rand()<.28) tree(rand,cell,x,y,z,rand()*3.2+1.6)
+    }))
+    cell.distant.push(archGeometry(arch,2))
   }
   const sectors=[]
   for(const cell of cells.values()){
